@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: MPL-2.0
+# Every push and pull request: the tests that need no hardware, on the host.
+# The same `just check` the release workflow runs before it packages anything.
+#
+# It clones fm1-base at the commit app/PIN names into base/ (the layout
+# build.sh and the justfile both look for), with its felucca-bsp submodule.
+# Nothing here needs the JieLi toolchain: the tests compile with cc.
+name: Check
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683   # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: just, pinned
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/just.tgz \
+            https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64-unknown-linux-musl.tar.gz
+          echo "409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e  /tmp/just.tgz" | sha256sum -c -
+          tar -xzf /tmp/just.tgz just && sudo install -m 0755 just /usr/local/bin/just
+          just --version
+
+      - name: fm1-base and felucca-bsp at the commits app/PIN names
+        run: |
+          set -euo pipefail
+          base_sha=$(awk '$1 == "fm1-base" {print $2}' app/PIN)
+          bsp_sha=$(awk '$1 == "felucca-bsp" {print $2}' app/PIN)
+          git clone -q https://github.com/charlesvestal/fm1-base.git base
+          git -C base checkout -q "$base_sha"
+          git -C base submodule update -q --init bsp
+          test "$(git -C base/bsp rev-parse HEAD)" = "$bsp_sha"
+          echo "fm1-base $base_sha, felucca-bsp $bsp_sha"
+
+      - name: The tests (just check)
+        run: just check

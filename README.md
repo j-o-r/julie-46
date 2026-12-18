@@ -103,10 +103,11 @@ coefficients, glide and pitch. Both call the board fastmath, with no
 fused multiply-add, and the device compiles that same source. The
 image reports no soft-double. This tree's package is
 `app/build/julie-46.fwsc`, identity `FM-1_4600`, SHA-256
-`b4d9f29cd936febc0dbde705e9bc085cfb8faff32ef87802fce82b230e4bbd3f`.
-The image is 141272 bytes. RAM `.data` plus `.bss` is 32404 of 98304
-bytes. The pool is 335364 of 344064 bytes. The image is not installed
-from this tree.
+`53ac02a7ab413e54e88cfa2b2073cfa79ecfbbb4acbda700f04aed38ebc41767`.
+The image is 142856 bytes. RAM `.data` plus `.bss` is 32444 of 98304
+bytes. The pool is 335364 of 344064 bytes. A dev build is not signed and
+is not installed from this tree: a release comes from the tag, built on
+GitHub (`.github/workflows/release.yml`).
 
 ```sh
 just check     # app, voices, shared room, 500 ms delay, chorus, frozen FX
