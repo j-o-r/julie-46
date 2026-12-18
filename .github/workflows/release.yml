@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: MPL-2.0
+# A julie-46 release, built from source on GitHub by the shared FM-1 builder
+# (zvenson/fm1-build) and signed, so The Firmware Hub can show it as built from
+# source. After fm1-base's template/.github/workflows/release.yml, cut down:
+# one package, no resource region.
+#
+# What it assumes, which is this repository as it is:
+#   - fm1-base and its felucca-bsp are cloned at the commits app/PIN names, into
+#     base/ (not a submodule: this tree tracks fm1-base by commit, and a
+#     submodule checked out at a fixed commit needs a public remote)
+#   - ./build.sh runs base/tools/build.py app: the fm1-base layout
+#   - just runs the repository's own tests (tests/)
+# A tag vX.Y makes a release: the package, the app image and firmware.json.
+name: Build and attest firmware
+
+on:
+  push:
+    tags: ['v[0-9]*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: julie-46-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  firmware:
+    uses: zvenson/fm1-build/.github/workflows/build.yml@v1
+    permissions:
+      contents: write          # the release, on a tag
+      id-token: write          # the attestation's signing identity
+      attestations: write
+    with:
+      sdk: true
+      tests-block: true
+      build: |
+        set -euo pipefail
+        # fm1-base and felucca-bsp at the commits this tree builds against
+        base_sha=$(awk '$1 == "fm1-base" {print $2}' app/PIN)
+        bsp_sha=$(awk '$1 == "felucca-bsp" {print $2}' app/PIN)
+        git clone -q https://github.com/charlesvestal/fm1-base.git base
+        git -C base checkout -q "$base_sha"
+        git -C base submodule update -q --init bsp
+        test "$(git -C base/bsp rev-parse HEAD)" = "$bsp_sha"
+        # Pillow's raqm (the fonts' tabular figures, base/tools/gen_font.py)
+        sudo apt-get install -y -qq libfribidi0
+        python3 -c "from PIL import features; assert features.check('raqm'), 'Pillow without raqm'"
+        # just, pinned, from its own release
+        curl -fsSL -o /tmp/just.tgz \
+          https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64-unknown-linux-musl.tar.gz
+        echo "409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e  /tmp/just.tgz" | sha256sum -c -
+        tar -xzf /tmp/just.tgz just && sudo install -m 0755 just /usr/local/bin/just
+        mkdir -p build/release-assets
+        if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+          version="${GITHUB_REF_NAME#v}"
+          ./build.sh --release "$version"
+          cp "app/build/julie-46-$version.fwsc" build/release-assets/
+          cp app/build/julie-46.bin "build/release-assets/julie-46-$version-app.bin"
+        else
+          ./build.sh
+          cp app/build/julie-46.fwsc build/release-assets/
+          cp app/build/julie-46.bin build/release-assets/julie-46-app.bin
+        fi
+        cp firmware.json build/release-assets/
+      test: |
+        set -euo pipefail
+        ls app/build/julie-46*.fwsc
+        just check
+      packages: build/release-assets/*

@@ -4,8 +4,11 @@
 # ../fm1-base. It does not install the image. app/ is the app dir; the tree
 # root is the repository, so firmware.json lands here too.
 bak_glob := "*.bak*"
+# fm1-base: base/ when the release workflow cloned it here as the CI layout, else the
+# sibling ../fm1-base. `just firmware` and `just check` take either.
+base := if path_exists('base/tools/build.py') == 'true' { 'base' } else { '../fm1-base' }
 export CC := env('CC', 'cc')
-export CFLAGS := env('CFLAGS', '-O2 -std=c11 -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion -ffp-contract=off -I../fm1-base/include -Iapp -Iapp/synth -Iapp/board -Idsp/engine')
+export CFLAGS := env('CFLAGS', '-O2 -std=c11 -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion -ffp-contract=off -I' + base + '/include -Iapp -Iapp/synth -Iapp/board -Idsp/engine')
 
 dsp := "dsp/engine/*.c"
 app := "app/audio_output.c app/instrument.c app/selftest.c app/midi_router.c app/edit.c app/screen.c app/patch.c app/synth/strip.c app/board/host.c"
@@ -36,8 +39,8 @@ check:
 # spaced pair does not.
 clip:
     @mkdir -p build/clip
-    @for f in dsp/engine/*.c; do o=${f##*/}; o=build/clip/${o%.c}.o; {{CC}} -O2 -std=c11 -w -ffp-contract=off -I../fm1-base/include -Idsp/engine -c $f -o $o || exit 1; done
-    {{CC}} -O2 -std=c11 -Wall -Wextra -Wshadow -ffp-contract=off -I../fm1-base/include -Iapp -Idsp/engine tests/reverb_clip.c build/clip/*.o -o build/reverb_clip -lm
+    @for f in dsp/engine/*.c; do o=${f##*/}; o=build/clip/${o%.c}.o; {{CC}} -O2 -std=c11 -w -ffp-contract=off -I{{base}}/include -Idsp/engine -c $f -o $o || exit 1; done
+    {{CC}} -O2 -std=c11 -Wall -Wextra -Wshadow -ffp-contract=off -I{{base}}/include -Iapp -Idsp/engine tests/reverb_clip.c build/clip/*.o -o build/reverb_clip -lm
     ./build/reverb_clip
 
 # Host render of the old reverb take, as a 16-bit wav. The device
@@ -45,8 +48,8 @@ clip:
 #   just rec ~/julie-rec.wav
 rec device='':
     @mkdir -p build/rec out
-    @for f in dsp/engine/*.c app/audio_output.c app/instrument.c app/selftest.c app/synth/strip.c; do o=${f##*/}; o=build/rec/${o%.c}.o; {{CC}} -O2 -std=c11 -w -ffp-contract=off -I../fm1-base/include -Iapp -Iapp/synth -Idsp/engine -c $f -o $o || exit 1; done
-    {{CC}} -O2 -std=c11 -Wall -Wextra -Wshadow -ffp-contract=off -I../fm1-base/include -Iapp -Iapp/synth -Idsp/engine tests/rec_wav.c build/rec/*.o -o build/rec_wav -lm
+    @for f in dsp/engine/*.c app/audio_output.c app/instrument.c app/selftest.c app/synth/strip.c; do o=${f##*/}; o=build/rec/${o%.c}.o; {{CC}} -O2 -std=c11 -w -ffp-contract=off -I{{base}}/include -Iapp -Iapp/synth -Idsp/engine -c $f -o $o || exit 1; done
+    {{CC}} -O2 -std=c11 -Wall -Wextra -Wshadow -ffp-contract=off -I{{base}}/include -Iapp -Iapp/synth -Idsp/engine tests/rec_wav.c build/rec/*.o -o build/rec_wav -lm
     ./build/rec_wav out/selftest-host.wav {{device}}
 
 host:
@@ -60,7 +63,7 @@ web:
 
 # FM-1 package. Needs the toolchain from ../fm1-base/tools/setup_toolchain.sh.
 firmware:
-    python3 ../fm1-base/tools/build.py app
+    python3 {{base}}/tools/build.py app
 
 # Delete backup files. Dry run by default; pass "apply" to actually delete.
 clear_bak_files mode="dry-run":

@@ -1,0 +1,21 @@
+julie-46 — two DCO tracks for the M-VAVE FM-1.
+Copyright (C) 2026 Jorrit Duin.
+
+julie-46 is MPL-2.0: the full text is LICENSE, and LICENSING.md lists every part and where it comes from.
+
+This NOTICE covers the Apache-2.0 material a julie-46 package carries. No Apache-2.0 file of anyone else's is in this
+repository's own tree; these come in with the build.
+
+1. JieLi's AC79 SDK. The package carries three files from it unmodified (uboot.boot, cfg_tool.bin, cfg/eq_cfg_hw.bin,
+   pinned by SHA-256 in fm1-base's tools/build.py), from AC79NN_SDK_V1.2.1_2023-12-13,
+   Copyright (c) 2024-2026 Zhuhai Jieli Technology Co., Ltd., https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK,
+   Apache-2.0. The SDK is not part of this repository.
+
+2. Two files of it in felucca-bsp's chip/ layer (ble_rf_tables_v15.h, fm1_rf_cal.h), compiled into the firmware through
+   fm1-base, as felucca-bsp's NOTICE records them.
+
+3. The firmware links fm1-base (MPL-2.0, Copyright (C) 2026 the fm1-base contributors) and felucca-bsp (MPL-2.0,
+   Copyright (C) 2026 Leo Kuroshita, Hügelton Instruments), at the commits in app/PIN. Their own NOTICE and
+   LICENSING.md files say what they took from where.
+
+The DSP in dsp/engine is from julie-dsp (MPL-2.0, same author), itself a C port of juno106's juno-dsp.js.

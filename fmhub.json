@@ -1,0 +1,9 @@
+{
+  "what": "Two independent Juno-style DCO tracks. Each plays four notes on its own MIDI channel, with saw, sine, pulse, sub and noise, filter, envelope, chorus and a 30-500 ms delay. GLO holds the shared bus: ceiling, trim, tape, compressor and reverb. Patches and settings stay in the flash.",
+  "displayname": "julie-46",
+  "author": "Jorrit Duin",
+  "kinds": ["synth"],
+  "devices": ["m-vave-fm-1"],
+  "image": "docs/img/screen-home.png",
+  "sounds": "none"
+}
