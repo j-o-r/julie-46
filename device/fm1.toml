@@ -1,0 +1,37 @@
+# julie-46 on fm1-base. The DSP is the in-tree copy under dsp/engine,
+# rewritten into build/gen by tools/float_src.py. Ableton Link stays off.
+name = "julie-46"
+id_prefix = "FM-1_46"
+usb_manufacturer = "julie"
+usb_product = "julie-46"
+ble = false
+# The reverb block can use the whole half. Render one block ahead, into a
+# buffer of its own, so a late half is copied in only while the converter
+# is still on the other half. One block more latency.
+audio_ahead = true
+usb_serial = true
+words = "words.tsv"
+mmio_skip = ["julie/", "build/"]
+gen = ["tools/float_src.py {gen}/src"]
+asm = ["atomic.S"]
+include = ["libc", "build/gen/src/engine", "build/gen/src/app", "build/gen/src/app/synth", "build/gen/src/app/board", "julie"]
+o2_include = ["single.h"]
+o2_cflags = ["-std=c11", "-DJULIE46_DEVICE", "-DJUNO_ABI_SAMPLE_STAGE_FRAMES=128"]
+o2 = [
+    "heap.c",
+    "patch_flash.c",
+    "build/gen/src/app/audio_output.c",
+    "build/gen/src/app/instrument.c",
+    "build/gen/src/app/midi_router.c",
+    "build/gen/src/app/edit.c",
+    "build/gen/src/app/synth/strip.c",
+    "build/gen/src/engine/juno_abi.c",
+    "build/gen/src/engine/juno_chorus.c",
+    "build/gen/src/engine/juno_dco.c",
+    "build/gen/src/engine/juno_engine.c",
+    "build/gen/src/engine/juno_env.c",
+    "build/gen/src/engine/juno_fx.c",
+    "build/gen/src/engine/juno_source.c",
+    "build/gen/src/engine/juno_voice.c",
+    "build/gen/src/engine/mixer.c",
+]

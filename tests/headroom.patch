@@ -1,0 +1,20 @@
+--- juno_fx.c
++++ juno_fx.c
+@@ -375 +375,5 @@
++    /* Host measurement only. The output aliases the dry input. */
++    extern void trace_room(int, int, float, float);
++    trace_room(i, 0, inL[i], tL * wet);
++    trace_room(i, 1, inR[i], tR * wet);
+     float left = inL[i] + tL * wet;
+--- mixer.c
++++ mixer.c
+@@ -748,2 +748,3 @@
+     /* 2. limiter: a hard ceiling is correct and cheap; lookahead is later */
++    const float preL = l, preR = r;
+     if (l >  ceil_) l =  ceil_;
+@@ -764,2 +765,5 @@
+      *  ceiling allows.                                                        */
++    extern void trace_master(int, int, float, float, float);
++    trace_master(i, 0, preL, l, l * outGain);
++    trace_master(i, 1, preR, r, r * outGain);
+     l *= outGain;

@@ -1,0 +1,9 @@
+# Rebuild with `just firmware`. The image is not part of the source.
+build/
+out/
+device/build/
+device/web/
+
+.claude/
+.cursor/
+.cache
