@@ -254,6 +254,11 @@ void juno_abi_set_master_tape(float amount, float tone) {
   mix_master_set_tape(&g_mixer.master, amount, tone);
 }
 
+void juno_abi_set_master_drift(float depth, float wow_hz, float flutter_hz) {
+  if (!g_ready) return;
+  mix_master_set_drift(&g_mixer.master, depth, wow_hz, flutter_hz, g_mixer.sr);
+}
+
 void juno_abi_set_compressor(int on, float threshold, float ratio,
                              float attack_s, float release_s, float makeup,
                              float knee_db) {

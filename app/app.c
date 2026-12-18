@@ -7,6 +7,8 @@
 #include "midi_router.h"
 #include "patch.h"
 #include "strip.h"
+#include "mixer.h"   /* MIX_WOW_HZ / MIX_FLUTTER_HZ: the servo rates */
+#include "plat.h"
 
 #define MASTER_MAGIC 0x4A34364Du /* the stored master bus */
 
@@ -120,6 +122,109 @@ static int slots_differ(void)
     return 0;
 }
 
+/*  --- the secret sauce ------------------------------------------------------
+ *
+ *  ONE draw per boot. The device does not sound the same twice, which is the
+ *  point: an analogue machine is different every time you switch it on, and a
+ *  digital box is identical forever. Three values come out of one hash:
+ *
+ *    tape amount  0.10..0.15   ~-1 dB, third harmonic -32..-30 dB (measured)
+ *    tape tone    0.35..0.65   the most character per unit risk, because it
+ *                              moves the BASS/TOP BALANCE rather than a level
+ *    drift depth  0.001..0.002 1.7..3.5 cents of wow and flutter
+ *
+ *  All three were chosen off the stage's own measurements, not by taste:
+ *  amount 0.30 is already an audible effect, and the makeup table is flat
+ *  between 0.10 and 0.15, so the character moves while the loudness does not.
+ *
+ *  WHY THE BOOT SALT IS IN THE RECORD
+ *
+ *  "Fresh each boot" needs something that survives a power cycle, and this
+ *  board offers no entropy at init: plat_chip_uid() is explicitly stable across
+ *  updates and wipes, plat_ms() is ~0, and reading uninitialised RAM or a
+ *  floating ADC pin is how a feature works most of the time. So the previous
+ *  boot's count is kept in master_rec.pad -- three bytes that were already
+ *  there and already zero, so the record's SIZE and every existing field's
+ *  OFFSET are unchanged and an old record loads byte-identically.
+ *
+ *  The count is incremented in app_init and written back by master_save(). If
+ *  the device is switched off before that save lands, the next boot draws the
+ *  same character: the failure mode is "sounds the same once", which is the
+ *  mild direction. A power cut can never produce an out-of-range value.
+ *
+ *  NOT persisted, deliberately: the amount, tone and depth themselves. Storing
+ *  them would let a future change to this derivation leave a device stuck with
+ *  an old draw, and would make the settings record a second source of truth for
+ *  a value nobody can set. They are derived, not configured.
+ */
+static uint8_t boot_salt_before;   /* pad bytes as loaded: the previous boot */
+static uint8_t boot_salt_now;      /* pad bytes to write: this boot         */
+
+/*  Copy exactly n bytes. NOT memcpy: in the device's unity build this file is
+ *  one TU with bsp/chip/libc.c, whose memcpy takes a 32-bit length, and
+ *  libc/string.h declares a 64-bit one -- including it is three
+ *  conflicting-types errors. This file already copies bytes by hand (text_cat),
+ *  so it needs no libc here at all.                                          */
+static void bytes_copy(void *dst, const void *src, unsigned n) {
+    unsigned char *d = (unsigned char *)dst;
+    const unsigned char *s = (const unsigned char *)src;
+    while (n--)
+        *d++ = *s++;
+}
+
+/*  xorshift32 twice, so a salt that changes by one still moves every output.
+ *  The same generator the engine uses for its noise (juno.h), for the same
+ *  reason: deterministic, cheap, no libm, safe on any thread.            */
+static uint32_t sauce_next(uint32_t *s) {
+    uint32_t x = *s;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *s = x ? x : 0x2545F491u;
+    return *s;
+}
+
+/*  A value in [lo, hi] from the stream. */
+static float sauce_range(uint32_t *s, float lo, float hi) {
+    return lo + (hi - lo) * ((float)(sauce_next(s) >> 8) / 16777216.0f);
+}
+
+static void sauce_apply(void) {
+    uint32_t seed;
+    float amount, tone, depth;
+
+    /*  The salt first, so a device with no chip ID still gets a fresh draw. */
+    seed = 2166136261u ^ (uint32_t)boot_salt_before * 16777619u;
+    seed = sauce_next(&seed);
+
+    /*  The chip ID is mixed in so that two devices from the same batch, booted
+     *  the same number of times, do not sound identical. It is NOT the source
+     *  of the variation -- it never changes -- it is a fingerprint. A part with
+     *  no ID (plat_uid_hash16 returns -1) contributes nothing.            */
+    {
+        int id = plat_dev_id();
+        if (id >= 0)
+            seed ^= (uint32_t)id * 2654435761u;
+        seed = sauce_next(&seed);
+    }
+
+    amount = sauce_range(&seed, 0.10f, 0.15f);
+    tone   = sauce_range(&seed, 0.35f, 0.65f);
+    depth  = sauce_range(&seed, 0.0010f, 0.0020f);
+
+    /*  The two servo rates wander a little too: a machine whose wow is at the
+     *  same rate as the model's would be a preset. +-8% keeps them far from
+     *  each other and far from musical tempos.                            */
+    juno_abi_set_master_tape(amount, tone);
+    juno_abi_set_master_drift(depth,
+                              MIX_WOW_HZ * sauce_range(&seed, 0.92f, 1.08f),
+                              MIX_FLUTTER_HZ * sauce_range(&seed, 0.92f, 1.08f));
+
+    /*  This boot's count, for master_save to write back. Wraps at 256, which is
+     *  a fresh character every switch-on for years even if it cycles.     */
+    boot_salt_now = (uint8_t)(boot_salt_before + 1u);
+}
+
 static void master_load(void)
 {
     master_rec rec;
@@ -131,6 +236,9 @@ static void master_load(void)
     n = plat_store_load(OBJ_SETTINGS, &rec, sizeof rec);
     if (n < base || rec.magic != MASTER_MAGIC)
         return;
+    /*  The previous boot's count. Read before any early return below, so a
+     *  device with a stale record still advances instead of repeating.   */
+    bytes_copy(&boot_salt_before, rec.pad, (unsigned)sizeof rec.pad);
     for (i = 0; i < JUNO_MASTER_REV_DECAY; i++)
         if (!master_sane(i, rec.field[i]))
             return;
@@ -176,7 +284,7 @@ static void master_save(void)
     for (i = JUNO_MASTER_REV_DECAY; i < JUNO_MASTER_NFIELDS; i++)
         rec.room[i - JUNO_MASTER_REV_DECAY] = juno_abi_get_master_field(i);
     rec.octave = (int8_t)octave;
-    rec.pad[0] = rec.pad[1] = rec.pad[2] = 0;
+    bytes_copy(rec.pad, &boot_salt_now, (unsigned)sizeof rec.pad);
     for (i = 0; i < 4; i++)
         rec.slot[i] = -1;
     for (i = 0; i < APP_SYNTH_TRACKS; i++) {
@@ -222,6 +330,10 @@ void app_init(void)
     if (ready) {
         patches_init("");
         master_load();
+        /*  After the load, so the draw is never overwritten by a recall, and
+         *  before the first note, so the instrument has its character from the
+         *  first sample it makes.                                          */
+        sauce_apply();
         /* Nothing recalled: track 1 starts on the first factory patch. */
         if (patch_current(0) < 0 && patch_used(0))
             patch_load(0, 0);

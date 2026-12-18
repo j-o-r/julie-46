@@ -1,7 +1,8 @@
 # julie-46 — two DCO tracks on the FM-1 shape.
 # The DSP is dsp/engine, a copy specialized for this box.
-# `just firmware` builds device/build/julie-46.fwsc with the pinned
-# ../fm1-base. It does not install the image.
+# `just firmware` builds app/build/julie-46.fwsc with the pinned
+# ../fm1-base. It does not install the image. app/ is the app dir; the tree
+# root is the repository, so firmware.json lands here too.
 bak_glob := "*.bak*"
 export CC := env('CC', 'cc')
 export CFLAGS := env('CFLAGS', '-O2 -std=c11 -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion -ffp-contract=off -I../fm1-base/include -Iapp -Iapp/synth -Iapp/board -Idsp/engine')
@@ -59,7 +60,7 @@ web:
 
 # FM-1 package. Needs the toolchain from ../fm1-base/tools/setup_toolchain.sh.
 firmware:
-    python3 ../fm1-base/tools/build.py device
+    python3 ../fm1-base/tools/build.py app
 
 # Delete backup files. Dry run by default; pass "apply" to actually delete.
 clear_bak_files mode="dry-run":

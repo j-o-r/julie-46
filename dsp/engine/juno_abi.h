@@ -82,6 +82,12 @@ void juno_abi_set_compressor(int on, float threshold, float ratio,
 void juno_abi_set_master_out_gain(float gain);
 void juno_abi_set_master_tape(float amount, float tone);
 
+/*  The transport: wow and flutter for the whole device. `depth` is the peak
+ *  pitch deviation as a fraction (0.0015 = 2.6 cents, standard for tape).
+ *  depth 0 bypasses exactly. Not patch state and not on the panel: the device
+ *  app draws it per boot so that no two switches-on sound identical.      */
+void juno_abi_set_master_drift(float depth, float wow_hz, float flutter_hz);
+
 int juno_abi_render(int n);
 float *juno_abi_out_l(void);
 float *juno_abi_out_r(void);

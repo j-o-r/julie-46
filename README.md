@@ -10,7 +10,7 @@ box and compiled only here. The sibling tree is left as it is.
 
 Tracks 1 and 2 are independent synths. Each one plays four notes. The
 engine keeps six voice slots, so a unison stack still fits, and a fifth
-key steals the oldest note. Each track is a DCO: saw, pulse, sub,
+key steals the oldest note. Each track is a DCO: saw, sine, pulse, sub,
 noise, filter, and envelope, with chorus and an independent 30–500 ms delay.
 Home shows both rows. The encoder moves the selection
 and stops at the ends. A track can be on or off, and each has its own
@@ -31,7 +31,7 @@ The header of each screen shows the focused track, its patch slot, and
 the patch name. The screen follows a late-1980s Ensoniq panel: a rule under
 the header and above the key hints, the focused track in a ruled band with its
 number and slot boxed, and each editable value in a box whose edge says it can
-be turned. The highlight is green (`APP_PALETTE 0` in `device/app.h`, which is
+be turned. The highlight is green (`APP_PALETTE 0` in `app/app.h`, which is
 also the splash colour); rules and labels are neutral grey, so colour only ever
 marks something you can turn. These are drawn marks, not a new layout: every page keeps its lines,
 its order and its key hints. A star follows the name once that voice has been
@@ -102,7 +102,7 @@ The engine is float on the host and on the device: sample state,
 coefficients, glide and pitch. Both call the board fastmath, with no
 fused multiply-add, and the device compiles that same source. The
 image reports no soft-double. This tree's package is
-`device/build/julie-46.fwsc`, identity `FM-1_4600`, SHA-256
+`app/build/julie-46.fwsc`, identity `FM-1_4600`, SHA-256
 `b4d9f29cd936febc0dbde705e9bc085cfb8faff32ef87802fce82b230e4bbd3f`.
 The image is 141272 bytes. RAM `.data` plus `.bss` is 32404 of 98304
 bytes. The pool is 335364 of 344064 bytes. The image is not installed
@@ -114,7 +114,7 @@ just clip      # single-track clipping gestures
 just headroom  # stereo overload diagnostics, including both strips
 just host      # out/demo.wav
 just rec       # out/selftest-host.wav, the host reverb take
-just firmware  # device/build/julie-46.fwsc, not installed
+just firmware  # app/build/julie-46.fwsc, not installed
 ```
 
 `just web` stops. This tree has no browser preview.

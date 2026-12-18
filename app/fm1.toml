@@ -1,0 +1,52 @@
+# julie-46 on fm1-base. The DSP is the in-tree copy under dsp/engine,
+# rewritten into build/gen by tools/float_src.py. Ableton Link stays off.
+name = "julie-46"
+id_prefix = "FM-1_46"
+usb_manufacturer = "julie"
+usb_product = "julie-46"
+ble = false
+# The reverb block can use the whole half. Render one block ahead, into a
+# buffer of its own, so a late half is copied in only while the converter
+# is still on the other half. One block more latency.
+audio_ahead = true
+usb_serial = true
+words = "words.tsv"
+mmio_skip = ["libc/", "build/"]
+gen = ["tools/float_src.py {gen}/src"]
+asm = ["atomic.S"]
+include = ["libc", "build/gen/src/engine", "build/gen/src/app", "build/gen/src/app/synth", "build/gen/src/app/board"]
+o2_include = ["single.h"]
+o2_cflags = ["-std=c11", "-DJULIE46_DEVICE", "-DJUNO_ABI_SAMPLE_STAGE_FRAMES=128"]
+o2 = [
+    "heap.c",
+    "patch_flash.c",
+    "build/gen/src/app/audio_output.c",
+    "build/gen/src/app/instrument.c",
+    "build/gen/src/app/midi_router.c",
+    "build/gen/src/app/edit.c",
+    "build/gen/src/app/synth/strip.c",
+    "build/gen/src/engine/juno_abi.c",
+    "build/gen/src/engine/juno_chorus.c",
+    "build/gen/src/engine/juno_dco.c",
+    "build/gen/src/engine/juno_engine.c",
+    "build/gen/src/engine/juno_env.c",
+    "build/gen/src/engine/juno_fx.c",
+    "build/gen/src/engine/juno_source.c",
+    "build/gen/src/engine/juno_voice.c",
+    "build/gen/src/engine/mixer.c",
+]
+# firmware.json, for the firmware hubs: fm1-base's docs/FIRMWARE-JSON.md says
+# what each key is. Any other build warns about the ones left out; a release
+# build refuses. Without title, the name falls back to usb_manufacturer.
+title = "julie-46"
+author = "Jorrit Duin"
+licence = "MPL-2.0"
+tagline = "Two DCO tracks on the M-VAVE FM-1."
+description = "julie-46 turns the M-VAVE FM-1 into a two-track DCO synth. Each track is an independent Juno-style voice with saw, sine, pulse, sub and noise, its own filter and envelope, chorus and a 30-500 ms delay, and it plays four notes on its own MIDI channel. Home shows both tracks; EDIT opens one of them; GLO holds the shared bus: ceiling, trim, tape, compressor and reverb. Patches and settings stay in the flash, and a screen reader says the screen in words."
+tags = ["synth"]
+install = "https://j-o-r.github.io/julie-46/install/"
+site = "https://j-o-r.github.io/julie-46/"
+repo = "https://github.com/j-o-r/julie-46"
+# a hub fetches this at the repository's root (the app dir), beside vX.Y
+screenshot = "docs/img/screen-home.png"
+credits = "Built on fm1-base and felucca-bsp, with the Juno engine from julie-dsp."

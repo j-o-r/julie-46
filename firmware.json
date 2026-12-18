@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "id": "julie-46",
+  "name": "julie-46",
+  "author": "Jorrit Duin",
+  "license": "MPL-2.0",
+  "tagline": "Two DCO tracks on the M-VAVE FM-1.",
+  "description": "julie-46 turns the M-VAVE FM-1 into a two-track DCO synth. Each track is an independent Juno-style voice with saw, sine, pulse, sub and noise, its own filter and envelope, chorus and a 30-500 ms delay, and it plays four notes on its own MIDI channel. Home shows both tracks; EDIT opens one of them; GLO holds the shared bus: ceiling, trim, tape, compressor and reverb. Patches and settings stay in the flash, and a screen reader says the screen in words.",
+  "tags": ["synth"],
+  "install": "https://j-o-r.github.io/julie-46/install/",
+  "site": "https://j-o-r.github.io/julie-46/",
+  "source": "https://github.com/j-o-r/julie-46",
+  "screenshot": "docs/img/screen-home.png",
+  "hardware": {
+    "models": ["FM-1"],
+    "flash": ["856014", "B36014"],
+    "features": ["usb-audio-in", "usb-audio-out", "velocity", "pressure", "screen-reader"]
+  },
+  "credits": "Built on fm1-base and felucca-bsp, with the Juno engine from julie-dsp."
+}

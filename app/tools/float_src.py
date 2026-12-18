@@ -16,16 +16,16 @@ LIT = re.compile(
 
 COPY = [
     (APP.parent / "dsp" / "engine", "engine"),
-    (APP / "julie" / "audio_output.c", "app/audio_output.c"),
-    (APP / "julie" / "audio_output.h", "app/audio_output.h"),
-    (APP / "julie" / "instrument.c", "app/instrument.c"),
-    (APP / "julie" / "instrument.h", "app/instrument.h"),
-    (APP / "julie" / "midi_router.c", "app/midi_router.c"),
-    (APP / "julie" / "midi_router.h", "app/midi_router.h"),
-    (APP / "julie" / "edit.c", "app/edit.c"),
-    (APP / "julie" / "edit.h", "app/edit.h"),
-    (APP / "julie" / "synth", "app/synth"),
-    (APP / "julie" / "board" / "device.h", "app/board/device.h"),
+    (APP / "audio_output.c", "app/audio_output.c"),
+    (APP / "audio_output.h", "app/audio_output.h"),
+    (APP / "instrument.c", "app/instrument.c"),
+    (APP / "instrument.h", "app/instrument.h"),
+    (APP / "midi_router.c", "app/midi_router.c"),
+    (APP / "midi_router.h", "app/midi_router.h"),
+    (APP / "edit.c", "app/edit.c"),
+    (APP / "edit.h", "app/edit.h"),
+    (APP / "synth", "app/synth"),
+    (APP / "board" / "device.h", "app/board/device.h"),
 ]
 
 

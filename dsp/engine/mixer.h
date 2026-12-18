@@ -172,10 +172,64 @@ typedef struct {
   float dcL,   dcR;       /* dc blocker                                    */
 } MixTape;
 
+/*  The transport: wow and flutter for the WHOLE device.
+ *
+ *  WHY ONE SERVO AND NOT PER-VOICE DRIFT
+ *
+ *  A tape machine has one capstan. Everything printed through it moves
+ *  together, so the intervals inside a chord do not move -- the whole chord
+ *  swings, which the ear reads as fullness rather than as mistuning. Drift
+ *  applied per voice is the obvious implementation and the wrong one: it moves
+ *  each note independently, so unison and polyphony go out of tune. That is a
+ *  defect, not a character. This sits after the mix, on the master bus, so
+ *  every strip follows one servo by construction.
+ *
+ *  WHAT IT IS
+ *
+ *  A fractional delay whose read position is walked by two sines at
+ *  non-harmonically-related rates: wow (the reel, ~0.55 Hz) and flutter (the
+ *  capstan, ~11.3 Hz). Their sum is a peak pitch deviation of `depth`, which is
+ *  the same quantity a tape machine's spec quotes as a percentage: 0.0015 is
+ *  2.6 cents and standard for a well-kept machine, 0.005 (8.6 cents) is a worn
+ *  one, and above ~0.01 it stops being musical.
+ *
+ *  The excursion in SAMPLES for one sinusoidal component of depth d at rate f is
+ *      A = d * sr / (2 * pi * f)
+ *  so at 44.1 kHz depth 0.002 gives 25.5 samples at 0.55 Hz and 1.24 at 11.3 Hz.
+ *  MIX_DRIFT_LEN holds the sum with margin at the top of the intended band.
+ *
+ *  Depth 0 returns immediately and leaves the buffer untouched -- the same
+ *  contract as the tape stage -- so the stage costs nothing when unwanted and
+ *  the bypass stays bit-exact for the goldens and the headroom test.
+ *
+ *  The sines are evaluated PER SAMPLE on purpose. Advancing the delay in equal
+ *  steps per block is the mistake mixer.c already documents for the tape ramp:
+ *  it makes the effect depend on how the host chops time up, so the same music
+ *  renders differently at a different block size.
+ */
+#define MIX_DRIFT_LEN 128      /* power of two; >= 2 * peak excursion */
+/*  The two servo rates. 0.55 Hz is a reel turning; 11.3 Hz is the capstan motor
+ *  and its pulley, and 11.3 is deliberately not a multiple of 0.55: a 1:20 or
+ *  1:24 ratio would make the combined wander repeat every few seconds, which is
+ *  audible as a throb rather than as drift. Coprime-ish rates never line up.
+ *  In the header because the app draws small variations on them per boot. */
+#define MIX_WOW_HZ      0.55f
+#define MIX_FLUTTER_HZ 11.3f
+typedef struct {
+  float *bufL, *bufR;      /* the line, allocated once by mixer_init       */
+  int    len, pos;         /* power-of-two length, write cursor            */
+  float  depth;            /* 0 = bypassed exactly; 0.001..0.004 typical   */
+  float  wowHz, flutterHz; /* the two servo rates                          */
+  float  wowPhase, flutterPhase;
+  int    primed;           /* the line has been filled from real signal     */
+} MixDrift;
+
 typedef struct {
   float ceiling;        /* hard limit, linear (0.95 = the 106's own) */
 
   MixTape tape;         /* amt 0 = BYPASSED, bit-exact */
+
+  MixDrift drift;       /* depth 0 = BYPASSED, bit-exact */
 
   /*  Output trim: how hot the bus leaves, applied AFTER the ceiling.
    *
@@ -269,6 +323,13 @@ void mix_master_set_times(MixMaster *mm, float sr);
  *  is head-bump-heavy and 1 is softer on top. Ramps internally; allocates
  *  nothing. Call from any thread except the audio thread mid-block. */
 void mix_master_set_tape(MixMaster *mm, float amount, float tone);
+
+/*  Set the transport. `depth` is the peak pitch deviation as a fraction
+ *  (0.0015 = 2.6 cents); `wowHz` and `flutterHz` are the two servo rates.
+ *  depth 0 bypasses exactly. Allocates nothing; the line is sized by
+ *  mixer_init. Call from any thread except the audio thread mid-block. */
+void mix_master_set_drift(MixMaster *mm, float depth, float wowHz,
+                          float flutterHz, float sr);
 
 /*  Compressor gain, in dB, that the current controls would apply to a signal at
  *  `peak` (linear). Exposed so tests and UIs can ask the same question the DSP

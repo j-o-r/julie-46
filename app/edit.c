@@ -121,11 +121,13 @@ int edit_slot(int page, int slot, int *src, int *index, const char **name) {
 
 /* The julie-166 master bus, four controls to a page. */
 static const edit_page BUS[] = {
-  { "MASTER", 4, {
+  /*  Two controls, not four. The tape stage and its Tone are the machine's
+   *  character, drawn per boot and not offered to the player: a knob here is an
+   *  invitation to set it to 50 and break the instrument. The fields stay in
+   *  juno_state.h because they are the storage and the recall path.          */
+  { "MASTER", 2, {
       { EDIT_MASTER, JUNO_MASTER_CEILING, "Ceiling" },
       { EDIT_MASTER, JUNO_MASTER_OUT_GAIN, "Trim" },
-      { EDIT_MASTER, JUNO_MASTER_TAPE_AMOUNT, "Vintage" },
-      { EDIT_MASTER, JUNO_MASTER_TAPE_TONE, "Tone" },
   } },
   { "MASTER", 4, {
       { EDIT_MASTER, JUNO_MASTER_COMP_ON, "Comp" },

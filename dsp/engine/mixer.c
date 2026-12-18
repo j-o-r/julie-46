@@ -220,6 +220,16 @@ int mixer_init_budget(Mixer *m, float sr, int nstrips, int maxBlock,
   m->sendR = (float *)calloc((size_t)maxBlock, sizeof(float));
   if (!m->busL || !m->busR || !m->sendL || !m->sendR) { mixer_free(m); return JUNO_ERR; }
 
+  /*  The transport's line is fixed-size, not block-size: it is a delay, and its
+   *  length is set by the depth band, not by how the host chunks audio.      */
+  m->master.drift.len = MIX_DRIFT_LEN;
+  m->master.drift.wowHz = MIX_WOW_HZ;
+  m->master.drift.flutterHz = MIX_FLUTTER_HZ;
+  m->master.drift.depth = 0.0f;          /* bypassed: the goldens depend on it */
+  m->master.drift.bufL = (float *)calloc(MIX_DRIFT_LEN, sizeof(float));
+  m->master.drift.bufR = (float *)calloc(MIX_DRIFT_LEN, sizeof(float));
+  if (!m->master.drift.bufL || !m->master.drift.bufR) { mixer_free(m); return JUNO_ERR; }
+
   for (i = 0; i < nstrips; i++) {
     MixStrip *s = &m->strips[i];
     s->roomSend    = -1.0f;
@@ -268,6 +278,8 @@ size_t mixer_heap_bytes(const Mixer *m) {
   n += floats_bytes(m->busR, m->maxBlock);
   n += floats_bytes(m->sendL, m->maxBlock);
   n += floats_bytes(m->sendR, m->maxBlock);
+  n += floats_bytes(m->master.drift.bufL, m->master.drift.len);
+  n += floats_bytes(m->master.drift.bufR, m->master.drift.len);
   for (i = 0; i < m->nstrips; i++) {
     const MixStrip *s = &m->strips[i];
     n += floats_bytes(s->mono, m->maxBlock);
@@ -324,6 +336,8 @@ void mixer_free(Mixer *m) {
   free(m->busR); m->busR = NULL;
   free(m->sendL); m->sendL = NULL;
   free(m->sendR); m->sendR = NULL;
+  free(m->master.drift.bufL); m->master.drift.bufL = NULL;
+  free(m->master.drift.bufR); m->master.drift.bufR = NULL;
 }
 
 float mix_master_trim_db(float outGain) {
@@ -361,6 +375,119 @@ static float hz_coef(float hz, float sr) {
 void mix_master_set_tape(MixMaster *mm, float amount, float tone) {
   mm->tape.amtTarget = juno_clampf(amount, 0.0f, 1.0f);
   mm->tape.tone      = juno_clampf(tone,   0.0f, 1.0f);
+}
+
+/* --- the transport (wow and flutter) -------------------------------------- */
+
+void mix_master_set_drift(MixMaster *mm, float depth, float wowHz,
+                          float flutterHz, float sr) {
+  if (!mm) return;
+  /*  Clamped to the musical band, not to 0..1. Depth is a pitch deviation: at
+   *  0.02 the device is 34 cents out and no patch choice can rescue it, and a
+   *  negative depth would just be a phase swap. Zero is legal and is the
+   *  bypass.                                                               */
+  mm->drift.wowHz     = wowHz     > 0.0f ? wowHz     : MIX_WOW_HZ;
+  mm->drift.flutterHz = flutterHz > 0.0f ? flutterHz : MIX_FLUTTER_HZ;
+  /*  The ceiling is set by the RING, not by taste. The excursion is
+   *      a = d * sr / (2*pi*f)   for each component,
+   *  so the depth the line can hold is the one where the two excursions just fit
+   *  inside the mean delay:
+   *      d_max = 2 * (base - 2) * 2*pi / (sr * (1/wow + 1/flutter))
+   *  (the 2 is the same half-each split the stage applies).
+   *  At 44.1 kHz, 128 samples and the default rates that is 0.0045 -- 7.7
+   *  cents, already past the top of the musical band. Clamping here rather than
+   *  at a round number means a caller cannot ask for a depth that the stage
+   *  would silently flatten against the end of the buffer.               */
+  {
+    float dmax = 0.004f;
+    const int base = mm->drift.len / 2;
+    if (base > 2 && sr > 0.0f) {
+      const float inv = 1.0f / mm->drift.wowHz + 1.0f / mm->drift.flutterHz;
+      dmax = 2.0f * (float)(base - 2) * 2.0f * MIX_PI / (sr * inv);
+    }
+    mm->drift.depth = juno_clampf(depth, 0.0f, dmax);
+  }
+}
+
+/*  Linear interpolation between two taps. A rounded read would quantise the
+ *  pitch into steps of 1 sample, which at depth 0.002 is 25 discrete positions
+ *  for the whole wow cycle -- a staircase, heard as grain. */
+static float drift_tap(const float *b, int len, float pos) {
+  int i0 = (int)pos;
+  float f = pos - (float)i0;
+  int i1;
+  i0 &= (len - 1);
+  i1 = (i0 + 1) & (len - 1);
+  return b[i0] + f * (b[i1] - b[i0]);
+}
+
+/*  The transport, in place. Returns immediately when depth is 0, so bypass is
+ *  exact and the stage costs nothing -- the same contract as mix_tape_process. */
+static void mix_drift_process(MixDrift *d, float *L, float *R, int n, float sr,
+                              float wowHz, float flutterHz) {
+  const float twoPi = 2.0f * MIX_PI;
+  const float invSr = 1.0f / sr;
+  const float wowInc = twoPi * wowHz * invSr;
+  const float fltInc = twoPi * flutterHz * invSr;
+  /*  Excursion in samples for each component at its own rate. The PITCH
+   *  deviation of one component is a*2*pi*f/sr, so to give both the same
+   *  deviation per unit amplitude the excursions differ by the ratio of the
+   *  rates -- which is why flutter's is 20x smaller and not audible as depth.
+   *
+   *  The 0.5 matters. `depth` is the deviation of the COMBINED signal, as a
+   *  tape spec quotes it, and the two slopes ADD when the sines are in phase:
+   *  without the 0.5 the stage measured 6.1 cents when asked for 2.6 (checked
+   *  by zero-crossing on a 1 kHz tone). Each component gets half.        */
+  const float aWow = 0.5f * d->depth * sr / (twoPi * wowHz);
+  const float aFlt = 0.5f * d->depth * sr / (twoPi * flutterHz);
+  const float base = (float)(d->len / 2);
+  float wp = d->wowPhase, fp = d->flutterPhase;
+  int pos = d->pos;
+  int i;
+
+  if (!(d->depth > 1e-9f) || !d->bufL || !d->bufR) return;   /* bit-exact */
+
+  /*  Fill the line from the first real signal instead of leaving it zeroed.
+   *
+   *  The mean read is `base` = half the ring, so a calloc'd line outputs
+   *  SILENCE for its first base samples and then fades in as it fills -- 64
+   *  samples, 1.45 ms, of missing signal on the very first sound the device
+   *  ever makes. That is the same defect the compressor avoids with `primed`,
+   *  and it measured as a fixed 0.0955 peak in the first 512 samples,
+   *  identical on every boot because it is independent of depth.
+   *
+   *  Writing the block's first frame across the whole line is honest: the
+   *  pre-roll is unknowable, and a constant is what the tape would have been
+   *  holding before the first note. It also cannot click, because the read is
+   *  still continuous.                                                     */
+  if (!d->primed) {
+    int k;
+    for (k = 0; k < d->len; k++) { d->bufL[k] = L[0]; d->bufR[k] = R[0]; }
+    d->primed = 1;
+  }
+
+  for (i = 0; i < n; i++) {
+    float delay;
+    wp += wowInc;  if (wp >= twoPi) wp -= twoPi;
+    fp += fltInc;  if (fp >= twoPi) fp -= twoPi;
+
+    /*  A NEGATIVE delay would read AHEAD of the write cursor, i.e. the future,
+     *  which is not tape and not implementable. base keeps the mean far enough
+     *  back that the excursion never crosses zero.                      */
+    delay = base + aWow * fm_sinf(wp) + aFlt * fm_sinf(fp);
+    if (delay < 1.0f) delay = 1.0f;
+    if (delay > (float)(d->len - 2)) delay = (float)(d->len - 2);
+
+    /* Write first, then read: the read is always at least 1 sample behind. */
+    d->bufL[pos] = L[i];
+    d->bufR[pos] = R[i];
+    L[i] = drift_tap(d->bufL, d->len, (float)pos - delay);
+    R[i] = drift_tap(d->bufR, d->len, (float)pos - delay);
+
+    pos = (pos + 1) & (d->len - 1);
+  }
+
+  d->wowPhase = wp; d->flutterPhase = fp; d->pos = pos;
 }
 
 /*  The tape stage, in place, scaled by `amt` (0..1).
@@ -690,7 +817,13 @@ void mix_master_process(MixMaster *mm, float *L, float *R, int n, float sr) {
 
   (void)sr;
 
-  /* 0. tape / transformer: the medium the mix is printed to, before the
+  /* 0. transport: wow and flutter, ONE servo for the whole device. First in the
+        chain because it is the medium: the tape stage and the compressor should
+        both see the signal as it comes off the capstan. Depth 0 returns at
+        once, so the default and the tests are untouched.                  */
+  mix_drift_process(&mm->drift, L, R, n, sr, mm->drift.wowHz, mm->drift.flutterHz);
+
+  /* 1. tape / transformer: the medium the mix is printed to, before the
         compressor so that the compressor hears the glued signal.        */
   mix_tape_process(&mm->tape, L, R, n, sr);
 
