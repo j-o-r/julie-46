@@ -8,6 +8,10 @@ Two DCO tracks for the M-VAVE FM-1. The sound is the engine in
 `dsp/engine`, a copy of [julie-dsp](../julie-dsp) specialized for this
 box and compiled only here. The sibling tree is left as it is.
 
+- **Install:** [j-o-r.github.io/julie-46/install](https://j-o-r.github.io/julie-46/install/) — over USB-MIDI, in Chrome or Edge
+- **Site:** [j-o-r.github.io/julie-46](https://j-o-r.github.io/julie-46/)
+- **Releases:** [github.com/j-o-r/julie-46/releases](https://github.com/j-o-r/julie-46/releases) — the `.fwsc`, built and signed on GitHub from each tag
+
 Tracks 1 and 2 are independent synths. Each one plays four notes. The
 engine keeps six voice slots, so a unison stack still fits, and a fifth
 key steals the oldest note. Each track is a DCO: saw, sine, pulse, sub,
