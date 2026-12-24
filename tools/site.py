@@ -14,6 +14,9 @@ templates, and checks that the package is one:
   fonts/              Barlow (SIL OFL), which the installer's page loads
   words/              the screen reader's words, from app/web/words
 
+A link in fm1-base's page furniture to a page this site does not build (the emulator, the manual, the backup page) is
+dropped rather than left dead.
+
   python3 tools/site.py PACKAGE VERSION OUT_DIR FM1_BASE_DIR
 
 PACKAGE must be a release build (tools/build.py app --release X.Y): make_site.py's own checks, the identity
@@ -28,6 +31,23 @@ from pathlib import Path
 
 APP = Path(__file__).resolve().parents[1] / "app"      # the app dir (this repository's app/)
 MBOOT_VERSION = "2.4"          # fm1-base's web/m-bootloader/fm1-uboot-X.Y.fwsc: as make_site.py's
+
+
+def prune_nav(html, out):
+    """fm1-base's manual_html.py puts Emulator, Install and Manual in every page's nav, whichever pages the build
+    made; here there is no emulator and no manual, so a link to one is a dead link. Drop the nav links whose target
+    is not in the site (a path with no scheme, resolved against it)."""
+    def resolve(m):
+        href = m.group(2)
+        if "://" in href or href.startswith(("#", "mailto:")):
+            return m.group(0)
+        target = (out / href).resolve()
+        if target.exists() or (target / "index.html").exists():
+            return m.group(0)
+        return ""
+    # a link's text may carry inline markup (the installer's says "Back up julie-46" in spans), so the element is
+    # matched by its start and, after the last nested tag, its </a>
+    return re.sub(r'<a ([^>]*?)href="([^"]+)"([^>]*)>((?:(?!</a>).)*)</a>', resolve, html, flags=re.S)
 
 
 def main(pkg, version, out, base):
@@ -92,6 +112,9 @@ def main(pkg, version, out, base):
                       encoding="utf-8")
     M.page(filled, out / "index.html", conf, True)
     filled.unlink()
+    for name in ("index.html", "install/index.html"):   # (the installer's "back up first" link too: no backup page)
+        f = out / name
+        f.write_text(prune_nav(f.read_text(encoding="utf-8"), out), encoding="utf-8")
     if (app / "site" / "img").is_dir():
         shutil.copytree(app / "site" / "img", out / "img")
     shutil.copytree(base / "web" / "fonts", out / "fonts", dirs_exist_ok=True)
