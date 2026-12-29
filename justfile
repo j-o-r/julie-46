@@ -1,8 +1,9 @@
 # julie-46 — two DCO tracks on the FM-1 shape.
 # The DSP is dsp/engine, a copy specialized for this box.
 # `just firmware` builds app/build/julie-46.fwsc with the pinned
-# ../fm1-base. It does not install the image. app/ is the app dir; the tree
-# root is the repository, so firmware.json lands here too.
+# ../fm1-base and installs that package on the FM-1 over USB-MIDI.
+# app/ is the app dir; the tree root is the repository, so firmware.json
+# lands here too.
 bak_glob := "*.bak*"
 # fm1-base: base/ when the release workflow cloned it here as the CI layout, else the
 # sibling ../fm1-base. `just firmware` and `just check` take either.
@@ -78,9 +79,12 @@ web mode="build":
 # page asks for MIDI, finds the unit on the cable, and writes when you press Install.
 install: web
 
-# FM-1 package. Needs the toolchain from ../fm1-base/tools/setup_toolchain.sh.
+# FM-1 package, then install that package on the connected FM-1.
+# Needs the toolchain from ../fm1-base/tools/setup_toolchain.sh, and the
+# unit on USB-MIDI. Release builds still go through ./build.sh.
 firmware:
     python3 {{base}}/tools/build.py app
+    python3 tools/install.py app/build/julie-46.fwsc
 
 # Delete backup files. Dry run by default; pass "apply" to actually delete.
 clear_bak_files mode="dry-run":

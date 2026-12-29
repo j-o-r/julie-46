@@ -126,7 +126,7 @@ the BLE interrupt reset the unit once. A keyboard that insists on an
 encrypted link is refused by this build.
 
 The radio costs 57552 bytes of image and 11488 bytes of RAM (`.data`+`.bss`
-goes from 32444 to 43932); flash is 200796 bytes of the 581564-byte app slot.
+goes from 32444 to 43988); flash is 207268 bytes of the 581564-byte app slot.
 Those figures include the watchdog probe below (about 1.4 KB).
 The keyboard link is level 3 (`ble_central = 3`): the FM-1 connects as the
 central with no pairing or link encryption of its own, because the encrypted
@@ -173,11 +173,12 @@ coefficients, glide and pitch. Both call the board fastmath, with no
 fused multiply-add, and the device compiles that same source. The
 image reports no soft-double. This tree's package is
 `app/build/julie-46.fwsc`, identity `FM-1_4600`, SHA-256
-`7808e4c4b55038d6da869997d95a72edb3e87bdc4bd2204d569dc5116affd0d0`.
-The image is 200796 bytes. RAM `.data` plus `.bss` is 43932 of 98304
-bytes. The pool is 335364 of 344064 bytes. A dev build is not signed and
-is not installed from this tree: a release comes from the tag, built on
-GitHub (`.github/workflows/release.yml`).
+`69ef1b9bcb01c8e5a01ff3284486b3b2fe10411862cd245ee1a6638cda66930a`.
+The image is 207268 bytes. RAM `.data` plus `.bss` is 43988 of 98304
+bytes. The pool is 335364 of 344064 bytes. A dev build is not signed.
+`just firmware` writes that package to the FM-1 on the cable. A signed
+release comes from the tag, built on GitHub
+(`.github/workflows/release.yml`).
 
 ```sh
 just check     # app, voices, shared room, 500 ms delay, chorus, frozen FX
@@ -185,7 +186,7 @@ just clip      # single-track clipping gestures
 just headroom  # stereo overload diagnostics, including both strips
 just host      # out/demo.wav
 just rec       # out/selftest-host.wav, the host reverb take
-just firmware  # app/build/julie-46.fwsc, not installed
+just firmware  # build app/build/julie-46.fwsc and install it on the FM-1
 just web       # the preview in the browser, with the installer in it
 just install   # the same: `just web` (the install is the preview's panel)
 ```
@@ -198,8 +199,8 @@ What a checkout needs, and what each piece is for:
 | --- | --- |
 | `just` | every recipe in this README |
 | `zig` | `just web` / `just install`: the preview is WebAssembly, built with `zig cc -target wasm32-wasi`. **No Emscripten.** Not needed by `just check`, `host`, `clip`, `headroom` or `rec` |
-| fm1-base | as `../fm1-base`, or `base/` (the CI layout), at the commit `app/PIN` names (`felucca-bsp` at its line, as a submodule). Every recipe reads it: `just check` for `fastmath.h` and `plat.h`, `just web` for its emulator page and installer, `just firmware` for its `build.py` |
-| `cc`, `python3` | `just check`, `host`, `clip`, `headroom`, `rec`; every tool here is Python |
+| fm1-base | as `../fm1-base`, or `base/` (the CI layout), at the commit `app/PIN` names (`felucca-bsp` at its line, as a submodule). Every recipe reads it: `just check` for `fastmath.h` and `plat.h`, `just web` for its emulator page and installer, `just firmware` for its `build.py` and `fm1_install.py` |
+| `cc`, `python3` | `just check`, `host`, `clip`, `headroom`, `rec`; every tool here is Python. `just firmware` also needs the FM-1 on USB-MIDI |
 | Pillow | the font generator `just web` runs (`fm1-base/tools/gen_font.py`) |
 | the JieLi toolchain | `just firmware`, and `just web`'s package build. `fm1-base/tools/setup_toolchain.sh` pins one in `fm1-base/.toolchain/` (or set `JIELI_TOOLCHAIN`). Without it `just web` still builds the preview and keeps the last package in `app/build/*.fwsc` |
 

@@ -24,11 +24,12 @@ extern "C" {
 
 #define JUNO_TAU   6.283185307179586476925286766559f
 #define JUNO_CTRL  16          /* control-rate block, samples (reference CTRL) */
-#ifdef JULIE46_DEVICE
-#define JUNO_OS    1           /* 2x oversampling missed 2.90 ms with chorus and the room */
-#else
 #define JUNO_OS    2           /* filter oversampling factor */
-#endif
+/*  Host always runs the ladder at 2x. The device drops to 1x while the
+ *  ladder is stable, and returns to 2x when resonance and cutoff would
+ *  ring at Nyquist. Always-on 2x missed the 2.90 ms block with eight
+ *  voices and all FX; always-on 1x made the factory plucked voice buzz
+ *  on a fast attack. */
 #define JUNO_MAX_VOICES 6
 /*  Notes sounding at once. The engine has six voice slots, and a unison stack
  *  may use them, but a fifth key steals. More than four notes at once is where

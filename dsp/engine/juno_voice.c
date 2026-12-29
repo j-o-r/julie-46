@@ -163,7 +163,7 @@ void juno_voice_release(JunoVoice *v) {
 VOICE_HOT VOICE_NOINLINE static void voice_run(JunoVoice *v, const float *P, float *buf, int len,
                                 float lfoPrev, float lfoNow, float bend, float mw,
                                 float lfoDepthPitch, float pwmDepth, float pitchEnvCoef,
-                                float hpfCoef, float velGain, float drive) {
+                                float hpfCoef, float velGain, float drive, int osCount) {
   JunoEnv *env = &v->env;
   const float invLen = 1.0f / (float)len;
   juno_s y0 = v->y[0], y1 = v->y[1], y2 = v->y[2], y3 = v->y[3];
@@ -198,17 +198,24 @@ VOICE_HOT VOICE_NOINLINE static void voice_run(JunoVoice *v, const float *P, flo
     hpState += hpfCoef * ((juno_s)x - hpState);
     x -= (float)hpState;
 
-    float acc = 0.0f;
-    int os;
-    for (os = 0; os < JUNO_OS; os++) {
-      float u = juno_fast_tanh(x * drive - (float)(k * y3));
+    float acc;
+    float u = juno_fast_tanh(x * drive - (float)(k * y3));
+    y0 += g * ((juno_s)u - y0); u = (float)y0;
+    y1 += g * ((juno_s)u - y1); u = (float)y1;
+    y2 += g * ((juno_s)u - y2); u = (float)y2;
+    y3 += g * ((juno_s)u - y3); u = (float)y3;
+    acc = u;
+    /*  A constant trip count lets the compiler keep the 1x path as cheap as
+     *  the old JUNO_OS=1 loop. A runtime for-loop made eight pad voices miss
+     *  the 2.90 ms block even while they stayed at 1x. */
+    if (osCount > 1) {
+      u = juno_fast_tanh(x * drive - (float)(k * y3));
       y0 += g * ((juno_s)u - y0); u = (float)y0;
       y1 += g * ((juno_s)u - y1); u = (float)y1;
       y2 += g * ((juno_s)u - y2); u = (float)y2;
       y3 += g * ((juno_s)u - y3); u = (float)y3;
-      acc += u;
+      acc = (acc + u) * 0.5f;
     }
-    acc /= (float)JUNO_OS;
 
     float mwGain = 1.0f - mwVca * 0.5f * (0.5f + 0.5f * lfo);
     float sample = acc * envv * velGain * mwGain * 0.55f * v->gainTrim;
@@ -223,7 +230,8 @@ VOICE_HOT VOICE_NOINLINE static void voice_run(JunoVoice *v, const float *P, flo
 #ifdef JULIE46_DEVICE
 VOICE_HOT VOICE_NOINLINE static void voice_run_held(JunoVoice *v, float *buf, int len,
                                 float lfoPrev, float lfoNow, float pwmDepth, float heldDt,
-                                float hpfCoef, float velGain, float drive, float mwVca) {
+                                float hpfCoef, float velGain, float drive, float mwVca,
+                                int osCount) {
   JunoEnv *env = &v->env;
   const float invLen = 1.0f / (float)len;
   juno_s y0 = v->y[0], y1 = v->y[1], y2 = v->y[2], y3 = v->y[3];
@@ -241,17 +249,21 @@ VOICE_HOT VOICE_NOINLINE static void voice_run_held(JunoVoice *v, float *buf, in
     hpState += hpfCoef * ((juno_s)x - hpState);
     x -= (float)hpState;
 
-    float acc = 0.0f;
-    int os;
-    for (os = 0; os < JUNO_OS; os++) {
-      float u = juno_fast_tanh(x * drive - (float)(k * y3));
+    float acc;
+    float u = juno_fast_tanh(x * drive - (float)(k * y3));
+    y0 += g * ((juno_s)u - y0); u = (float)y0;
+    y1 += g * ((juno_s)u - y1); u = (float)y1;
+    y2 += g * ((juno_s)u - y2); u = (float)y2;
+    y3 += g * ((juno_s)u - y3); u = (float)y3;
+    acc = u;
+    if (osCount > 1) {
+      u = juno_fast_tanh(x * drive - (float)(k * y3));
       y0 += g * ((juno_s)u - y0); u = (float)y0;
       y1 += g * ((juno_s)u - y1); u = (float)y1;
       y2 += g * ((juno_s)u - y2); u = (float)y2;
       y3 += g * ((juno_s)u - y3); u = (float)y3;
-      acc += u;
+      acc = (acc + u) * 0.5f;
     }
-    acc /= (float)JUNO_OS;
 
     float mwGain = 1.0f - mwVca * 0.5f * (0.5f + 0.5f * lfo);
     float sample = acc * envv * velGain * mwGain * 0.55f * v->gainTrim;
@@ -396,9 +408,21 @@ VOICE_HOT void juno_voice_render(JunoVoice *v, const float *P, float *buf, int l
     float cutHz  = baseHz * (float)juno_dco_exp2f((float)(envOct * (float)env->level + keyOct + mwOct
                                                   + velOct
                                                   + lfoNow * lfoDepthVcf * 3.0f));
-    float fcHi   = (float)(sr * JUNO_OS * 0.45f);
+    int osCount = JUNO_OS;
+#ifdef JULIE46_DEVICE
+    /*  1x is stable while resonance is modest or the ladder is not wide
+     *  open. Above that the same poles ring at Nyquist, which is the
+     *  factory plucked attack. 2x only on those voices keeps eight pad
+     *  voices inside the 2.90 ms block. */
+    {
+      float fc1 = juno_clampf(cutHz, 10.0f, (float)(sr * 0.45f));
+      float g1 = 1.0f - juno_dco_expf(-JUNO_TAU * fc1 / sr);
+      osCount = (P[JUNO_RES] >= 0.28f && g1 >= 0.75f) ? 2 : 1;
+    }
+#endif
+    float fcHi   = (float)(sr * (float)osCount * 0.45f);
     float fc     = juno_clampf(cutHz, 10.0f, fcHi);
-    float gTarget = 1.0f - juno_dco_expf(-JUNO_TAU * (float)fc / (sr * JUNO_OS));
+    float gTarget = 1.0f - juno_dco_expf(-JUNO_TAU * (float)fc / (sr * (float)osCount));
     /* one-pole smoothing of the coefficient, once per block, as in the reference */
     v->g += (juno_s)((gTarget - (float)v->g) * 0.6f);
 
@@ -454,12 +478,13 @@ VOICE_HOT void juno_voice_render(JunoVoice *v, const float *P, float *buf, int l
         juno_s hz = JUNO_SC(440.0f) * juno_dco_exp2f((semi - 69.0f) / 12.0f);
         float heldDt = juno_clampf((float)(hz / (juno_s)dcoSrc->sr), 1e-7f, 0.49f);
         voice_run_held(v, buf, len, lfoPrev, lfoNow, pwmDepth, heldDt,
-                       (float)hpfCoef, velGain, drive, mw * P[JUNO_MW_VCA]);
+                       (float)hpfCoef, velGain, drive, mw * P[JUNO_MW_VCA],
+                       osCount);
       } else
 #endif
       voice_run(v, P, buf, len, lfoPrev, lfoNow, bend, mw,
                 lfoDepthPitch, pwmDepth, pitchEnvCoef,
-                (float)hpfCoef, velGain, drive);
+                (float)hpfCoef, velGain, drive, osCount);
     }
   }
 
