@@ -1,5 +1,6 @@
 #include "edit.h"
 
+#include "ble.h"
 #include "engine.h"
 #include "juno_abi.h"
 #include "juno_fx.h"
@@ -146,6 +147,14 @@ static const edit_page BUS[] = {
       { EDIT_MASTER, JUNO_MASTER_REV_LOW_CUT, "Low Cut" },
       { EDIT_MASTER, JUNO_MASTER_REV_RETURN, "Return" },
   } },
+  /*  Bluetooth MIDI: its own page, last on the bus. The values are words
+   *  (ble_page_text), not a float: K2 walks the scan's list and K3 connects. */
+  { "BLE", 4, {
+      { EDIT_BLE, BLE_K_SWITCH, "Bluetooth" },
+      { EDIT_BLE, BLE_K_DEVICE, "Device" },
+      { EDIT_BLE, BLE_K_LINK, "Link" },
+      { EDIT_BLE, BLE_K_STATUS, "Status" },
+  } },
 };
 
 static int bus_ok(int page) {
@@ -153,6 +162,17 @@ static int bus_ok(int page) {
 }
 
 int edit_bus_pages(void) { return (int)(sizeof BUS / sizeof BUS[0]); }
+
+int edit_bus_ble_page(void) {
+  int i;
+  for (i = 0; i < (int)(sizeof BUS / sizeof BUS[0]); i++)
+    if (BUS[i].n > 0 && BUS[i].item[0].src == EDIT_BLE) return i;
+  return -1;
+}
+
+int edit_bus_is_ble(int page) {
+  return bus_ok(page) && BUS[page].n > 0 && BUS[page].item[0].src == EDIT_BLE;
+}
 
 const char *edit_bus_group(int page) {
   if (!bus_ok(page)) return "";
@@ -256,6 +276,7 @@ static void range_of(int src, int index, float *lo, float *hi, int *quant) {
 
 static float read_value(int track, int src, int index) {
   if (src == EDIT_MASTER) return juno_abi_get_master_field(index);
+  if (src == EDIT_BLE) return 0.0f;   /* (words: ble_page_text; ble_page_nudge acts at once) */
   if (!track_ok(track)) return 0.0f;
   if (src == EDIT_PATCH && index == JUNO_PATCH_ENABLED)
     return strip_enabled(track) ? 1.0f : 0.0f;
@@ -271,6 +292,7 @@ static void write_value(int track, int src, int index, float value) {
     juno_abi_set_master_field(index, value);
     return;
   }
+  if (src == EDIT_BLE) return;        /* (ble_page_nudge) */
   if (!track_ok(track)) return;
   if (src == EDIT_PATCH && index == JUNO_PATCH_ENABLED) {
     strip_set_enabled(track, value >= 0.5f);
@@ -331,6 +353,10 @@ void edit_format(int src, int index, float value, char *out, int cap) {
   int q;
   if (!out || cap < 1) return;
   out[0] = 0;
+  if (src == EDIT_BLE) {
+    ble_page_text(index, out, cap);
+    return;
+  }
   if (src == EDIT_PATCH && index == JUNO_PATCH_ENABLED) {
     copy_text(out, cap, value >= 0.5f ? "on" : "off");
     return;
@@ -492,6 +518,10 @@ void edit_nudge(int track, int page, int slot, int detents) {
 void edit_bus_nudge(int page, int slot, int detents) {
   int src, index;
   if (!edit_bus_slot(page, slot, &src, &index, 0)) return;
+  if (src == EDIT_BLE) {
+    ble_page_nudge(index, detents);
+    return;
+  }
   nudge_at(0, src, index, detents);
 }
 

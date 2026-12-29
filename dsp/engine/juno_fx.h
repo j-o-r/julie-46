@@ -110,7 +110,12 @@ typedef struct {
   juno_s  hpL, hpR;
   float dampCoef, hpCoef, returnGain;   /* targets */
   float dampNow, hpNow, returnNow, fbNow; /* per-sample ramps */
+  float dampIn, cutIn;                 /* last tone knobs, so a still block skips exp */
+  int     toneSet;
   int     primed;
+  /* Device tank runs at half rate: these hold one downsampled block. */
+  float  *halfInL, *halfInR, *halfOutL, *halfOutR, *halfSendL, *halfSendR;
+  int     halfCap;
 } JunoReverb;
 
 int  juno_reverb_init(JunoReverb *r, float sr);

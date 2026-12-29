@@ -8,6 +8,28 @@
 #include <stdlib.h>
 #include <string.h>
 #include "mixer.h"
+#ifdef JULIE46_DEVICE
+#include "plat.h"
+#define MIX_HOT PLAT_RAM_CODE
+#else
+#define MIX_HOT
+#endif
+
+MIX_HOT static void mix_pan_run(const float *inL, const float *inR,
+                                float *outL, float *outR, int n, float gL, float gR);
+MIX_HOT static void mix_bus_add(float *busL, float *busR,
+                                const float *stageL, const float *stageR,
+                                int n, float level);
+MIX_HOT static float mix_send_run(float *busL, float *busR, float *outL, float *outR,
+                                  float *sendL, float *sendR,
+                                  const float *stageL, const float *stageR,
+                                  const float *mono, int n,
+                                  float send, float target, float rate,
+                                  float level, float gain, float gL, float gR);
+MIX_HOT static void mix_wet_add(float *busL, float *busR,
+                                const float *wetL, const float *wetR, int n);
+MIX_HOT static void mix_master_run(float *L, float *R, int n,
+                                   float ceil_, float outGain);
 
 /* --- pan ------------------------------------------------------------------ */
 
@@ -59,7 +81,6 @@ int mix_strip_render(MixStrip *s, float *outL, float *outR, int n) {
   const int width = juno_engine_width(e);
   float gL = 1.0f, gR = 1.0f;
   float vol, g;
-  int i;
 
   if (!s->enabled) {
     /*  Keep the engine's LFO/lfo-delay state advancing so that enabling a strip
@@ -133,14 +154,24 @@ int mix_strip_render(MixStrip *s, float *outL, float *outR, int n) {
   vol = e->params[JUNO_VOLUME];
   g   = vol * vol * 1.6f * 0.95f;
   (void)width;
-  if (outL) {
-    for (i = 0; i < n; i++) outL[i] = s->tmpL[i] * gL * g;
-  }
-  if (outR) {
-    for (i = 0; i < n; i++) outR[i] = s->tmpR[i] * gR * g;
-  }
+#ifdef JULIE46_DEVICE
+  PLAT_FAR(mix_pan_run)(s->tmpL, s->tmpR, outL, outR, n, gL * g, gR * g);
+#else
+  mix_pan_run(s->tmpL, s->tmpR, outL, outR, n, gL * g, gR * g);
+#endif
 
   return JUNO_OK;
+}
+
+MIX_HOT static void mix_pan_run(const float *inL, const float *inR,
+                         float *outL, float *outR, int n, float gL, float gR) {
+  int i;
+  if (outL) {
+    for (i = 0; i < n; i++) outL[i] = inL[i] * gL;
+  }
+  if (outR) {
+    for (i = 0; i < n; i++) outR[i] = inR[i] * gR;
+  }
 }
 
 void mix_strip_panic(MixStrip *s) {
@@ -290,6 +321,9 @@ size_t mixer_heap_bytes(const Mixer *m) {
     n += floats_bytes(s->engine.mono, s->engine.monoCap);
     n += floats_bytes(s->chorus.bufA, s->chorus.size);
     n += floats_bytes(s->chorus.bufB, s->chorus.size);
+    n += floats_bytes(s->chorus.halfMono, s->chorus.halfCap);
+    n += floats_bytes(s->chorus.halfL, s->chorus.halfCap);
+    n += floats_bytes(s->chorus.halfR, s->chorus.halfCap);
     n += floats_bytes(s->delay.buf, s->delay.size);
   }
   {
@@ -301,6 +335,12 @@ size_t mixer_heap_bytes(const Mixer *m) {
     }
     n += floats_bytes(r->preL, r->preLenL);
     n += floats_bytes(r->preR, r->preLenR);
+    n += floats_bytes(r->halfInL, r->halfCap);
+    n += floats_bytes(r->halfInR, r->halfCap);
+    n += floats_bytes(r->halfOutL, r->halfCap);
+    n += floats_bytes(r->halfOutR, r->halfCap);
+    n += floats_bytes(r->halfSendL, r->halfCap);
+    n += floats_bytes(r->halfSendR, r->halfCap);
   }
   return n;
 }
@@ -827,7 +867,18 @@ void mix_master_process(MixMaster *mm, float *L, float *R, int n, float sr) {
         compressor so that the compressor hears the glued signal.        */
   mix_tape_process(&mm->tape, L, R, n, sr);
 
-  if (comp && !mm->primed) {
+  if (!comp) {
+    /* Limiter, trim and the last-resort clamp. Compressor off is the default,
+     * and that path is the one eight voices plus the room have to fit in. */
+#ifdef JULIE46_DEVICE
+    PLAT_FAR(mix_master_run)(L, R, n, ceil_, outGain);
+#else
+    mix_master_run(L, R, n, ceil_, outGain);
+#endif
+    return;
+  }
+
+  if (!mm->primed) {
     /*  First block: settle on the correct gain immediately instead of letting
      *  the detector ramp in from zero, which would be a gain swell on the first
      *  10 ms of the very first sound the device ever makes. */
@@ -843,7 +894,7 @@ void mix_master_process(MixMaster *mm, float *L, float *R, int n, float sr) {
     /* 1. compressor: ONE detector and ONE gain for BOTH channels.
           det = max(|L|,|R|) is what makes it stereo-linked: a loud left ducks
           the right by the same amount, so the image never shifts.          */
-    if (comp) {
+    {
       const float det = fm_fabsf(l) > fm_fabsf(r) ? fm_fabsf(l) : fm_fabsf(r);
       const float k   = det > env ? atk : rel;      /* attack up, release down */
       env += (det - env) * k;
@@ -856,36 +907,51 @@ void mix_master_process(MixMaster *mm, float *L, float *R, int n, float sr) {
       r *= gain * makeup;
     }
 
-    /* 2. limiter: a hard ceiling is correct and cheap; lookahead is later */
+    L[i] = l;
+    R[i] = r;
+  }
+
+  mm->env  = env;
+  mm->gain = gain;
+
+  for (i = 0; i < n; i++) {
+    float l = L[i];
+    float r = R[i];
     if (l >  ceil_) l =  ceil_;
     if (l < -ceil_) l = -ceil_;
     if (r >  ceil_) r =  ceil_;
     if (r < -ceil_) r = -ceil_;
-
-    /*  3. output trim, the one gain the bus was missing.
-     *
-     *  Applied AFTER the ceiling, because that is what a trim is: the ceiling
-     *  is a limit on the mix, the trim is how hot the mix leaves. Putting it
-     *  before the ceiling would just push more signal into the limiter and
-     *  spend the extra gain as distortion.
-     *
-     *  The final clamp to +/-1.0 is a last resort, not the limiter: an output
-     *  trim turned up past unity must not wrap the DAC. It costs one compare
-     *  and only ever acts when the user has asked for a hotter bus than the
-     *  ceiling allows.                                                        */
     l *= outGain;
     r *= outGain;
     if (l >  1.0f) l =  1.0f;
     if (l < -1.0f) l = -1.0f;
     if (r >  1.0f) r =  1.0f;
     if (r < -1.0f) r = -1.0f;
-
     L[i] = MIX_ISFINITE(l) ? l : 0.0f;
     R[i] = MIX_ISFINITE(r) ? r : 0.0f;
   }
+}
 
-  mm->env  = env;
-  mm->gain = gain;
+MIX_HOT static void mix_master_run(float *L, float *R, int n,
+                                   float ceil_, float outGain) {
+  int i;
+  for (i = 0; i < n; i++) {
+    float l = L[i];
+    float r = R[i];
+    if (l >  ceil_) l =  ceil_;
+    if (l < -ceil_) l = -ceil_;
+    if (r >  ceil_) r =  ceil_;
+    if (r < -ceil_) r = -ceil_;
+    l *= outGain;
+    r *= outGain;
+    if (l >  1.0f) l =  1.0f;
+    if (l < -1.0f) l = -1.0f;
+    if (r >  1.0f) r =  1.0f;
+    if (r < -1.0f) r = -1.0f;
+    /* Local finite check: RAM code cannot call flash julie_isfinitef. */
+    L[i] = (l == l) ? l : 0.0f;
+    R[i] = (r == r) ? r : 0.0f;
+  }
 }
 
 int mixer_render(Mixer *m, float *outL, float *outR, int n) {
@@ -920,10 +986,11 @@ int mixer_render(Mixer *m, float *outL, float *outR, int n) {
     float send = s->roomSend < 0 ? target : s->roomSend;
     if (target == 0.0f && send == 0.0f) {
       s->roomSend = 0.0f;
-      for (int k = 0; k < n; ++k) {
-        m->busL[k] += s->stageL[k] * level;
-        m->busR[k] += s->stageR[k] * level;
-      }
+#ifdef JULIE46_DEVICE
+      PLAT_FAR(mix_bus_add)(m->busL, m->busR, s->stageL, s->stageR, n, level);
+#else
+      mix_bus_add(m->busL, m->busR, s->stageL, s->stageR, n, level);
+#endif
       continue;
     }
 
@@ -935,18 +1002,15 @@ int mixer_render(Mixer *m, float *outL, float *outR, int n) {
     mix_pan_gains(s->pan, 0, &gL, &gR);
     const float vol = s->engine.params[JUNO_VOLUME];
     const float gain = s->chorus.dryMix * vol * vol * 1.6f * 0.95f * level;
-    for (int k = 0; k < n; ++k) {
-      float next = send + (target - send) * rate;
-      send = (next == send || (target == 0.0f && next < 1e-6f)) ? target : next;
-      float l = s->stageL[k] * level, r = s->stageR[k] * level;
-      m->busL[k] += l * (1.0f - send);
-      m->busR[k] += r * (1.0f - send);
-      outL[k] += l * (0.25f * send);
-      outR[k] += r * (0.25f * send);
-      float feed = s->mono[k] * gain * send;
-      m->sendL[k] += feed * gL;
-      m->sendR[k] += feed * gR;
-    }
+#ifdef JULIE46_DEVICE
+    send = PLAT_FAR(mix_send_run)(m->busL, m->busR, outL, outR, m->sendL, m->sendR,
+                                  s->stageL, s->stageR, s->mono, n,
+                                  send, target, rate, level, gain, gL, gR);
+#else
+    send = mix_send_run(m->busL, m->busR, outL, outR, m->sendL, m->sendR,
+                        s->stageL, s->stageR, s->mono, n,
+                        send, target, rate, level, gain, gL, gR);
+#endif
     s->roomSend = send;
   }
 
@@ -958,10 +1022,11 @@ int mixer_render(Mixer *m, float *outL, float *outR, int n) {
     juno_reverb_set_return(room, m->master.revReturn);
     if (!m->roomTail) juno_reverb_latch(room);
     juno_reverb_process(room, outL, outR, outL, outR, n, m->sendL, m->sendR);
-    for (int k = 0; k < n; ++k) {
-      m->busL[k] += outL[k];
-      m->busR[k] += outR[k];
-    }
+#ifdef JULIE46_DEVICE
+    PLAT_FAR(mix_wet_add)(m->busL, m->busR, outL, outR, n);
+#else
+    mix_wet_add(m->busL, m->busR, outL, outR, n);
+#endif
     /* At 4 s decay the return can still be audible at the old 5 s
      * cutoff. Drain below -100 dB, without a bulk clear in render. */
     if (sending) m->roomTail = (int)(10.0f * m->sr);
@@ -972,4 +1037,45 @@ int mixer_render(Mixer *m, float *outL, float *outR, int n) {
   memcpy(outR, m->busR, (size_t)n * sizeof(float));
   mix_master_process(&m->master, outL, outR, n, m->sr);
   return JUNO_OK;
+}
+
+MIX_HOT static void mix_bus_add(float *busL, float *busR,
+                                const float *stageL, const float *stageR,
+                                int n, float level) {
+  int k;
+  for (k = 0; k < n; ++k) {
+    busL[k] += stageL[k] * level;
+    busR[k] += stageR[k] * level;
+  }
+}
+
+MIX_HOT static float mix_send_run(float *busL, float *busR, float *outL, float *outR,
+                                  float *sendL, float *sendR,
+                                  const float *stageL, const float *stageR,
+                                  const float *mono, int n,
+                                  float send, float target, float rate,
+                                  float level, float gain, float gL, float gR) {
+  int k;
+  for (k = 0; k < n; ++k) {
+    float next = send + (target - send) * rate;
+    send = (next == send || (target == 0.0f && next < 1e-6f)) ? target : next;
+    float l = stageL[k] * level, r = stageR[k] * level;
+    busL[k] += l * (1.0f - send);
+    busR[k] += r * (1.0f - send);
+    outL[k] += l * (0.25f * send);
+    outR[k] += r * (0.25f * send);
+    float feed = mono[k] * gain * send;
+    sendL[k] += feed * gL;
+    sendR[k] += feed * gR;
+  }
+  return send;
+}
+
+MIX_HOT static void mix_wet_add(float *busL, float *busR,
+                                const float *wetL, const float *wetR, int n) {
+  int k;
+  for (k = 0; k < n; ++k) {
+    busL[k] += wetL[k];
+    busR[k] += wetR[k];
+  }
 }

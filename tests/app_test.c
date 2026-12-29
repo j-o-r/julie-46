@@ -1,4 +1,5 @@
 #include "audio_output.h"
+#include "ble.h"
 #include "edit.h"
 #include "engine.h"
 #include "instrument.h"
@@ -276,7 +277,7 @@ int main(void) {
     {
       float before, after;
       check("the master bus is its own pages",
-            edit_bus_pages() == 4 &&
+            edit_bus_pages() == 5 &&
             strcmp(edit_bus_group(0), "MASTER") == 0 &&
             edit_bus_slot(0, 0, &src, &index, &name) &&
             index == JUNO_MASTER_CEILING && strcmp(name, "Ceiling") == 0 &&
@@ -297,6 +298,36 @@ int main(void) {
       edit_bus_nudge(1, 0, -1);
       check("the compressor can be switched off",
             juno_abi_get_master_field(JUNO_MASTER_COMP_ON) < 0.5f);
+    }
+    {
+      /*  The Bluetooth page, last on the bus: words, not a float, and its
+       *  knobs act at once. Without Bluetooth (this host build) the words
+       *  are the page's own, and the on/off setting still keeps. */
+      int bp = edit_bus_ble_page(), s, idx;
+      const char *nm;
+      char w[24];
+      check("the bus has a BLE page",
+            bp == edit_bus_pages() - 1 && bp >= 0 &&
+            edit_bus_is_ble(bp) &&
+            strcmp(edit_bus_group(bp), "BLE") == 0 &&
+            !edit_bus_is_ble(0));
+      check("its four controls are words not floats",
+            edit_bus_slot(bp, 0, &s, &idx, &nm) && s == EDIT_BLE && idx == BLE_K_SWITCH &&
+            strcmp(nm, "Bluetooth") == 0 &&
+            edit_bus_slot(bp, 1, &s, &idx, &nm) && idx == BLE_K_DEVICE &&
+            strcmp(nm, "Device") == 0 &&
+            edit_bus_slot(bp, 2, &s, &idx, &nm) && idx == BLE_K_LINK &&
+            strcmp(nm, "Link") == 0 &&
+            edit_bus_slot(bp, 3, &s, &idx, &nm) && idx == BLE_K_STATUS &&
+            strcmp(nm, "Status") == 0);
+      edit_format(EDIT_BLE, BLE_K_SWITCH, 0.0f, w, (int)sizeof w);
+      check("a BLE slot reads as a word",
+            edit_bus_value(bp, 0) == 0.0f &&
+            strcmp(w, "ON") == 0);    /* (the default; a build without Bluetooth has no radio to be off) */
+      edit_format(EDIT_BLE, BLE_K_STATUS, 0.0f, w, (int)sizeof w);
+      check("the BLE status word without Bluetooth", strcmp(w, "NO BLE") == 0);
+      check("no passkey waits without Bluetooth",
+            ble_page_passkey(w, (int)sizeof w) == 0);
     }
     check("saw has a page", find_slot("DCO", "Saw", &page, &slot));
     juno_abi_set_param(0, JUNO_SAW, 1.0f);

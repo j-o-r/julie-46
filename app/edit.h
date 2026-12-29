@@ -8,7 +8,9 @@
 
 #define EDIT_SLOTS 4
 
-enum { EDIT_PARAM = 0, EDIT_PATCH = 1, EDIT_MASTER = 2 };
+/* EDIT_BLE is the Bluetooth page: its values are words (ble_text) and its
+ * knobs act at once (ble_nudge), not a float that is read and written. */
+enum { EDIT_PARAM = 0, EDIT_PATCH = 1, EDIT_MASTER = 2, EDIT_BLE = 3 };
 
 int edit_pages(void);
 const char *edit_group_name(int page);
@@ -20,6 +22,12 @@ const char *edit_bus_group(int page);
 int edit_bus_slot(int page, int slot, int *src, int *index, const char **name);
 float edit_bus_value(int page, int slot);
 void edit_bus_nudge(int page, int slot, int detents);
+
+/* The bus page that belongs to Bluetooth, and whether a slot is on it: the
+ * app scans only while that page is up, and leaves the master record alone
+ * when a BLE knob moves (its setting keeps itself). */
+int edit_bus_ble_page(void);
+int edit_bus_is_ble(int page);
 
 /* 1 when the CC is in the map. value is 0..127. */
 int edit_apply_cc(int track, int cc, int value);

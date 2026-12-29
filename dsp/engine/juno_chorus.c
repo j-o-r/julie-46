@@ -23,11 +23,20 @@
 #endif
 
 int juno_chorus_init(JunoChorus *c, float sr) {
-  c->sr = sr;
+#ifdef JULIE46_DEVICE
+  /* Half-rate BBD: the wet path is already 2.5 kHz, and mode 3 plus the
+   * room sat on the 2.90 ms block. Dry is restored at the audio rate. */
+  const float chorusSr = sr * 0.5f;
+#else
+  const float chorusSr = sr;
+#endif
+  c->sr = chorusSr;
+  c->halfMono = c->halfL = c->halfR = NULL;
+  c->halfCap = 0;
   /* The deepest tap is 4.0 + 2.1 ms. Keep both lines independent,
    * with room for interpolation: 512 samples at 44.1 kHz, at least
    * 8 ms even when a host uses a higher sample rate. */
-  c->size = (int)juno_ceilf(sr * 0.008f);
+  c->size = (int)juno_ceilf(chorusSr * 0.008f);
   if (c->size < 512) c->size = 512;
   c->bufA = (float *)calloc((size_t)c->size, sizeof(float));
   c->bufB = (float *)calloc((size_t)c->size, sizeof(float));
@@ -43,9 +52,19 @@ int juno_chorus_init(JunoChorus *c, float sr) {
   c->dryMix = JUNO_SC(1.0f);             /* starts fully dry, matching mode 0 */
   /*  2.5 kHz on the wet path only. A 7 kHz copy of a pulse still has an edge,
    *  and the sweep stacks that edge on the dry note as a tick. */
-  c->lpCoef = (juno_s)(1.0f - fm_expf(-JUNO_TAU * 2500.0f / sr));
-  c->baseA = (juno_s)(4.0e-3f * sr);
-  c->baseB = (juno_s)(3.4e-3f * sr);
+  c->lpCoef = (juno_s)(1.0f - fm_expf(-JUNO_TAU * 2500.0f / chorusSr));
+  c->baseA = (juno_s)(4.0e-3f * chorusSr);
+  c->baseB = (juno_s)(3.4e-3f * chorusSr);
+#ifdef JULIE46_DEVICE
+  c->halfCap = 128;
+  c->halfMono = (float *)calloc((size_t)c->halfCap, sizeof(float));
+  c->halfL = (float *)calloc((size_t)c->halfCap, sizeof(float));
+  c->halfR = (float *)calloc((size_t)c->halfCap, sizeof(float));
+  if (!c->halfMono || !c->halfL || !c->halfR) {
+    juno_chorus_free(c);
+    return JUNO_ERR;
+  }
+#endif
   c->primed = 1;
   return JUNO_OK;
 }
@@ -53,6 +72,10 @@ int juno_chorus_init(JunoChorus *c, float sr) {
 void juno_chorus_free(JunoChorus *c) {
   free(c->bufA); c->bufA = NULL;
   free(c->bufB); c->bufB = NULL;
+  free(c->halfMono); c->halfMono = NULL;
+  free(c->halfL); c->halfL = NULL;
+  free(c->halfR); c->halfR = NULL;
+  c->halfCap = 0;
   c->primed = 0;
 }
 
@@ -140,31 +163,41 @@ static void chorus_run(JunoChorus *c, const float *mono, int n,
     mixB  += (tgtMixB - mixB) * mixRate;
     dryMix += (tgtDry - dryMix) * mixRate;
 
-    juno_s wetL = JUNO_SC(0.0f), wetR = JUNO_SC(0.0f);
-    if (mixA > JUNO_SC(1e-4f)) {
-      juno_s mA = chorus_sin(dA);
-      juno_s sA = baseA + depthA * mA;
-      juno_s wA = mixA;
-      wetL += (juno_s)chorus_read(bufA, size, w, sA) * wA;
-      wetR += (juno_s)chorus_read(bufA, size, w, baseA + depthA * -mA) * wA;
-    }
-    if (mixB > JUNO_SC(1e-4f)) {
-      juno_s mB = chorus_sin(dB);
-      juno_s sB = baseB + depthB * mB;
-      juno_s wB = mixB * JUNO_SC(0.75f);
-      wetL += (juno_s)chorus_read(bufB, size, w, sB) * wB;
-      wetR += (juno_s)chorus_read(bufB, size, w, baseB + depthB * -mB) * wB;
-    }
+    /* Mode 0 with settled mix and a silent wet filter is a dry multiply.
+     * tanh(0) is 0, so this matches the full path sample for sample, and
+     * the delay lines and ramps still run so a later mode change crossfades. */
+    if (mixA <= JUNO_SC(1e-4f) && mixB <= JUNO_SC(1e-4f)
+        && lpL == JUNO_SC(0.0f) && lpR == JUNO_SC(0.0f)) {
+      float dry = mono[i] * (float)dryMix;
+      outL[i] = dry;
+      outR[i] = dry;
+    } else {
+      juno_s wetL = JUNO_SC(0.0f), wetR = JUNO_SC(0.0f);
+      if (mixA > JUNO_SC(1e-4f)) {
+        juno_s mA = chorus_sin(dA);
+        juno_s sA = baseA + depthA * mA;
+        juno_s wA = mixA;
+        wetL += (juno_s)chorus_read(bufA, size, w, sA) * wA;
+        wetR += (juno_s)chorus_read(bufA, size, w, baseA + depthA * -mA) * wA;
+      }
+      if (mixB > JUNO_SC(1e-4f)) {
+        juno_s mB = chorus_sin(dB);
+        juno_s sB = baseB + depthB * mB;
+        juno_s wB = mixB * JUNO_SC(0.75f);
+        wetL += (juno_s)chorus_read(bufB, size, w, sB) * wB;
+        wetR += (juno_s)chorus_read(bufB, size, w, baseB + depthB * -mB) * wB;
+      }
 
-    /* BBD band-limiting + gentle saturation */
-    lpL += lpc * (wetL - lpL);
-    lpR += lpc * (wetR - lpR);
-    float tL = chorus_tanh((float)lpL * 1.2f) * 0.85f;
-    float tR = chorus_tanh((float)lpR * 1.2f) * 0.85f;
+      /* BBD band-limiting + gentle saturation */
+      lpL += lpc * (wetL - lpL);
+      lpR += lpc * (wetR - lpR);
+      float tL = chorus_tanh((float)lpL * 1.2f) * 0.85f;
+      float tR = chorus_tanh((float)lpR * 1.2f) * 0.85f;
 
-    float dry = mono[i];
-    outL[i] = dry * (float)dryMix + tL * 0.18f;
-    outR[i] = dry * (float)dryMix + tR * 0.18f;
+      float dry = mono[i];
+      outL[i] = dry * (float)dryMix + tL * 0.18f;
+      outR[i] = dry * (float)dryMix + tR * 0.18f;
+    }
 
     w++; if (w >= size) w = 0;
     dA += incA; if (dA >= JUNO_SC(1.0f)) dA -= JUNO_SC(1.0f);
@@ -202,6 +235,32 @@ void juno_chorus_process(JunoChorus *c, const float *mono, int n,
    *  The dry note stays up. The wet is a quieter layer under it. */
   const juno_s tgtDry = (juno_s)((mode == 0) ? 1.0f : 0.88f);
 #ifdef JULIE46_DEVICE
+  if (c->halfMono && n >= 2 && (n % 2) == 0 && (n / 2) <= c->halfCap) {
+    int i, h = n / 2;
+    float dry;
+    for (i = 0; i < h; i++)
+      c->halfMono[i] = 0.5f * (mono[2 * i] + mono[2 * i + 1]);
+    PLAT_FAR(chorus_run)(c, c->halfMono, h, c->halfL, c->halfR,
+                         mixRate, glide, tgtDry, tgtMixA, tgtMixB);
+    dry = (float)c->dryMix;
+    if (mode == 0 && c->mixA <= JUNO_SC(1e-4f) && c->mixB <= JUNO_SC(1e-4f)) {
+      for (i = 0; i < n; i++) {
+        float y = mono[i] * dry;
+        outL[i] = y;
+        outR[i] = y;
+      }
+    } else {
+      for (i = 0; i < h; i++) {
+        float wetL = c->halfL[i] - c->halfMono[i] * dry;
+        float wetR = c->halfR[i] - c->halfMono[i] * dry;
+        outL[2 * i] = mono[2 * i] * dry + wetL;
+        outR[2 * i] = mono[2 * i] * dry + wetR;
+        outL[2 * i + 1] = mono[2 * i + 1] * dry + wetL;
+        outR[2 * i + 1] = mono[2 * i + 1] * dry + wetR;
+      }
+    }
+    return;
+  }
   PLAT_FAR(chorus_run)(c, mono, n, outL, outR, mixRate, glide, tgtDry, tgtMixA, tgtMixB);
 #else
   chorus_run(c, mono, n, outL, outR, mixRate, glide, tgtDry, tgtMixA, tgtMixB);

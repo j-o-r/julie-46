@@ -7,6 +7,12 @@
 #include <math.h>
 #include "juno_source.h"
 #include "juno.h"
+#ifdef JULIE46_DEVICE
+#include "plat.h"
+#define SRC_HOT PLAT_RAM_CODE
+#else
+#define SRC_HOT
+#endif
 
 void juno_dco_source_init(JunoDcoSource *s, JunoDco *existing) {
   if (existing) {
@@ -33,16 +39,11 @@ void juno_dco_source_init_sr(JunoDcoSource *s, JunoDco *existing, float sr) {
   juno_dco_source_set_rate(s, sr);
 }
 
-static void dco_source_render(JunoSrc *self, float *out, int n, const JunoSourceCtl *ctl) {
+SRC_HOT void juno_dco_source_render(JunoSrc *self, float *out, int n, const JunoSourceCtl *ctl) {
   JunoDcoSource *s = (JunoDcoSource *)self->state;   /* self is the JunoSrc */
   int i;
-  for (i = 0; i < n; i++) {
-    /* The DCO's own pitch rule: semitones -> phase per sample. */
-    juno_s hz = JUNO_SC(440.0f) * JUNO_POW(JUNO_SC(2.0f),
-                ((juno_s)ctl[i].semi - JUNO_SC(69.0f)) / JUNO_SC(12.0f));
-    float dt = juno_clampf((float)(hz / (juno_s)s->sr), 1e-7f, 0.49f);
-    out[i] = juno_dco_next(&s->dco, dt, ctl[i].lfo, ctl[i].pwmDepth);
-  }
+  for (i = 0; i < n; i++)
+    out[i] = juno_dco_source_sample(s, &ctl[i]);
 }
 
 /* Sample rate belongs to the source, because the semitones -> rate rule needs
@@ -70,7 +71,7 @@ static void dco_source_start(JunoSrc *self, int note, float vel,
 JunoSrc juno_dco_source_make(JunoDcoSource *s) {
   JunoSrc src;
   src.state  = s;
-  src.render = dco_source_render;
+  src.render = juno_dco_source_render;
   src.start  = dco_source_start;
   return src;
 }

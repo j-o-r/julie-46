@@ -3,7 +3,7 @@ build/
 out/
 app/build/
 app/web/
-
+__pycache__
 .claude/
 .cursor/
 .cache

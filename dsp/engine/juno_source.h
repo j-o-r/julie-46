@@ -46,4 +46,8 @@ void juno_dco_source_set_rate(JunoDcoSource *s, float sr);
 /* Builds a JunoSrc that renders through `s`. Store the result in the voice. */
 JunoSrc juno_dco_source_make(JunoDcoSource *s);
 
+/* The DCO seam's render. The voice's RAM loop calls this directly: a call
+ * through `JunoSrc.render` is a pointer the RAM-code check cannot follow. */
+void juno_dco_source_render(JunoSrc *self, float *out, int n, const JunoSourceCtl *ctl);
+
 #endif /* JUNO_SOURCE_H */

@@ -4,11 +4,29 @@ name = "julie-46"
 id_prefix = "FM-1_46"
 usb_manufacturer = "julie"
 usb_product = "julie-46"
-ble = false
+# Bluetooth MIDI: the FM-1 connects to a master keyboard (a BLE-MIDI
+# peripheral: ble_central) and is a BLE-MIDI device to a computer or
+# tablet at the same time. The own stack (bt/) links nothing of JieLi's.
+ble = true
+ble_stack = "own"
+#  Level 3 (MINIMAL): the FM-1 connects to a master keyboard without pairing or
+#  link encryption of its own. A keyboard needs none, and the encrypted link
+#  made every packet in the BLE interrupt a software AES-CCM decrypt: one of
+#  those interrupts took 319 ms on the FM-1 (radio log, isr_max_us) and the
+#  watchdog reset the unit twice. As a device to a computer (the other role)
+#  it still pairs: ble_pairing below is that link's.
+ble_central = 3
+ble_pairing = true
+# The next watchdog reset names its stage, the render's lateness and the
+# stacks' room: F0 7D 4C 53 F7 (fm1_remote.py stats).
+# debug_stats = true
+# crash_history = true
 # The reverb block can use the whole half. Render one block ahead, into a
 # buffer of its own, so a late half is copied in only while the converter
 # is still on the other half. One block more latency.
 audio_ahead = true
+# Eight held voices still missed the 2.90 ms block at the stock 360 MHz.
+cpu_clock = 396
 usb_serial = true
 words = "words.tsv"
 mmio_skip = ["libc/", "build/"]

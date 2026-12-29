@@ -11,6 +11,14 @@
 #include "juno.h"
 #include "juno_params.h"
 #include "juno_source.h"
+#ifdef JULIE46_DEVICE
+#include "plat.h"   /* PLAT_FAR: the sample loop is in RAM, beside the chorus */
+#define VOICE_HOT PLAT_RAM_CODE
+#define VOICE_NOINLINE __attribute__((noinline))
+#else
+#define VOICE_HOT
+#define VOICE_NOINLINE
+#endif
 
 /* The filter is four identical one-poles in series, so the audible -3 dB point
  * sits at this fraction of a single pole's corner. Same constant as the
@@ -59,6 +67,7 @@ void juno_voice_init(JunoVoice *v, float sr, int index) {
   v->fadeLeft = 0;
   v->sawLvl = 1.0f; v->pulseLvl = 0.0f; v->subLvl = 0.0f;
   v->sineLvl = 0.0f; v->noiseLvl = 0.0f;
+  v->ctlReady = 0;
 }
 
 void juno_voice_panic(JunoVoice *v) {
@@ -75,6 +84,7 @@ void juno_voice_panic(JunoVoice *v) {
   v->pitchEnvTrig = 0;
   v->out = v->fadeFrom = 0.0f;
   v->fadeLeft = 0;
+  v->ctlReady = 0;
 }
 
 /* 2.90 ms at the FM-1 sample rate. Crossfade from the last audible
@@ -83,7 +93,7 @@ void juno_voice_panic(JunoVoice *v) {
  * repeated steals never stack corrections. */
 enum { REPLACE_SAMPLES = 128 };
 
-static inline float replacement_sample(JunoVoice *v, float sample) {
+static inline __attribute__((always_inline)) float replacement_sample(JunoVoice *v, float sample) {
   float t = (float)v->fadeLeft * (1.0f / REPLACE_SAMPLES);
   float t2 = t * t;
   float weight = t2 * t2;
@@ -140,7 +150,121 @@ void juno_voice_release(JunoVoice *v) {
   juno_env_gate_off(&v->env);
 }
 
-void juno_voice_render(JunoVoice *v, const float *P, float *buf, int len,
+/*  The sample loop runs from RAM on the device. Fetched from flash it missed
+ *  the 2.90 ms block once a few voices were sounding: the audio interrupt then
+ *  ran back to back, `input()` waited seconds, and the watchdog reset the unit.
+ *  Chorus and reverb already keep their loops in RAM for the same reason.
+ *  Setup stays in its own RAM function so this loop is not sharing registers
+ *  with the exp/pow control-rate work. The loop inlines the envelope, the DCO
+ *  seam and the oscillators so it never follows `JunoSrc.render` and never
+ *  calls out of RAM. Held notes take a second loop with a constant dt.
+ *  Filter poles stay in named locals and are never addressed, so the compiler
+ *  can keep them in registers. */
+VOICE_HOT VOICE_NOINLINE static void voice_run(JunoVoice *v, const float *P, float *buf, int len,
+                                float lfoPrev, float lfoNow, float bend, float mw,
+                                float lfoDepthPitch, float pwmDepth, float pitchEnvCoef,
+                                float hpfCoef, float velGain, float drive) {
+  JunoEnv *env = &v->env;
+  const float invLen = 1.0f / (float)len;
+  juno_s y0 = v->y[0], y1 = v->y[1], y2 = v->y[2], y3 = v->y[3];
+  juno_s hpState = v->hpState;
+  const juno_s g = v->g;
+  const juno_s k = v->k;
+  const float mwVca = mw * P[JUNO_MW_VCA];
+  int i;
+  JunoDcoSource *dcoSrc = (JunoDcoSource *)v->source->state;
+#ifndef JULIE46_DEVICE
+  (void)dcoSrc;
+#endif
+
+  for (i = 0; i < len; i++) {
+    float envv = juno_env_tick(env);
+    float lfo = lfoPrev + (lfoNow - lfoPrev) * ((float)i * invLen);
+    JunoSourceCtl src;
+    float x;
+    src.lfo      = lfo;
+    src.pwmDepth = pwmDepth;
+    v->pitch += (v->targetPitch - v->pitch) * v->glideCoef;
+    src.semi     = (float)(v->pitch + (float)bend
+                         + (float)(lfo * lfoDepthPitch * 7.0f)
+                         + v->pitchEnv);
+    v->pitchEnv += (0.0f - v->pitchEnv) * pitchEnvCoef;
+#ifdef JULIE46_DEVICE
+    x = juno_dco_source_sample(dcoSrc, &src);
+#else
+    juno_src_render(v->source, &x, 1, &src);
+#endif
+    x *= 0.35f;
+    hpState += hpfCoef * ((juno_s)x - hpState);
+    x -= (float)hpState;
+
+    float acc = 0.0f;
+    int os;
+    for (os = 0; os < JUNO_OS; os++) {
+      float u = juno_fast_tanh(x * drive - (float)(k * y3));
+      y0 += g * ((juno_s)u - y0); u = (float)y0;
+      y1 += g * ((juno_s)u - y1); u = (float)y1;
+      y2 += g * ((juno_s)u - y2); u = (float)y2;
+      y3 += g * ((juno_s)u - y3); u = (float)y3;
+      acc += u;
+    }
+    acc /= (float)JUNO_OS;
+
+    float mwGain = 1.0f - mwVca * 0.5f * (0.5f + 0.5f * lfo);
+    float sample = acc * envv * velGain * mwGain * 0.55f * v->gainTrim;
+    if (v->fadeLeft) sample = replacement_sample(v, sample);
+    buf[i] += sample;
+    v->out = sample;
+  }
+  v->y[0] = y0; v->y[1] = y1; v->y[2] = y2; v->y[3] = y3;
+  v->hpState = hpState;
+}
+
+#ifdef JULIE46_DEVICE
+VOICE_HOT VOICE_NOINLINE static void voice_run_held(JunoVoice *v, float *buf, int len,
+                                float lfoPrev, float lfoNow, float pwmDepth, float heldDt,
+                                float hpfCoef, float velGain, float drive, float mwVca) {
+  JunoEnv *env = &v->env;
+  const float invLen = 1.0f / (float)len;
+  juno_s y0 = v->y[0], y1 = v->y[1], y2 = v->y[2], y3 = v->y[3];
+  juno_s hpState = v->hpState;
+  const juno_s g = v->g;
+  const juno_s k = v->k;
+  JunoDco *dco = &((JunoDcoSource *)v->source->state)->dco;
+  int i;
+
+  for (i = 0; i < len; i++) {
+    float envv = juno_env_tick(env);
+    float lfo = lfoPrev + (lfoNow - lfoPrev) * ((float)i * invLen);
+    float x = juno_dco_next(dco, heldDt, lfo, pwmDepth);
+    x *= 0.35f;
+    hpState += hpfCoef * ((juno_s)x - hpState);
+    x -= (float)hpState;
+
+    float acc = 0.0f;
+    int os;
+    for (os = 0; os < JUNO_OS; os++) {
+      float u = juno_fast_tanh(x * drive - (float)(k * y3));
+      y0 += g * ((juno_s)u - y0); u = (float)y0;
+      y1 += g * ((juno_s)u - y1); u = (float)y1;
+      y2 += g * ((juno_s)u - y2); u = (float)y2;
+      y3 += g * ((juno_s)u - y3); u = (float)y3;
+      acc += u;
+    }
+    acc /= (float)JUNO_OS;
+
+    float mwGain = 1.0f - mwVca * 0.5f * (0.5f + 0.5f * lfo);
+    float sample = acc * envv * velGain * mwGain * 0.55f * v->gainTrim;
+    if (v->fadeLeft) sample = replacement_sample(v, sample);
+    buf[i] += sample;
+    v->out = sample;
+  }
+  v->y[0] = y0; v->y[1] = y1; v->y[2] = y2; v->y[3] = y3;
+  v->hpState = hpState;
+}
+#endif
+
+VOICE_HOT void juno_voice_render(JunoVoice *v, const float *P, float *buf, int len,
                        float lfoPrev, float lfoNow,
                        float bend, float mw,
                        float velAmount, float velToEnv) {
@@ -185,19 +309,31 @@ void juno_voice_render(JunoVoice *v, const float *P, float *buf, int len,
    *  juno_voice_start().                                                    */
   {
     float envAmount = 1.0f - velToEnv + velToEnv * v->vel;
-    juno_env_set(env,
-                 (float)juno_expmap(P[JUNO_ATTACK],  0.001f, 6.0f),
-                 (float)juno_expmap(P[JUNO_DECAY],   0.004f, 12.0f),
-                 (float)(P[JUNO_SUSTAIN] * envAmount),
-                 (float)juno_expmap(P[JUNO_RELEASE], 0.004f, 12.0f));
+    float sustain = (float)(P[JUNO_SUSTAIN] * envAmount);
+    if (!v->ctlReady || P[JUNO_ATTACK] != v->cAttack || P[JUNO_DECAY] != v->cDecay
+        || sustain != v->cSustain || P[JUNO_RELEASE] != v->cRelease
+        || v->vel != v->cVel || velToEnv != v->cVelToEnv) {
+      juno_hot_env_set(env,
+                   (float)juno_hot_expmap(P[JUNO_ATTACK],  0.001f, 6.0f),
+                   (float)juno_hot_expmap(P[JUNO_DECAY],   0.004f, 12.0f),
+                   sustain,
+                   (float)juno_hot_expmap(P[JUNO_RELEASE], 0.004f, 12.0f));
+      v->cAttack = P[JUNO_ATTACK];
+      v->cDecay = P[JUNO_DECAY];
+      v->cSustain = sustain;
+      v->cRelease = P[JUNO_RELEASE];
+      v->cVel = v->vel;
+      v->cVelToEnv = velToEnv;
+    }
   }
 
   /* --- glide --- */
-  {
-    float glideT = (float)juno_expmap(P[JUNO_GLIDE], 0.001f, 2.0f);
+  if (!v->ctlReady || P[JUNO_GLIDE] != v->cGlide) {
+    float glideT = (float)juno_hot_expmap(P[JUNO_GLIDE], 0.001f, 2.0f);
     v->glideCoef = (P[JUNO_GLIDE] < 0.002f)
                  ? 1.0f
-                 : (1.0f - fm_expf(-1.0f / (sr * glideT)));
+                 : (1.0f - juno_dco_expf(-1.0f / (sr * glideT)));
+    v->cGlide = P[JUNO_GLIDE];
   }
 
   /*  Pitch envelope. One decay of its own, retriggered by note-on, added into
@@ -206,10 +342,14 @@ void juno_voice_render(JunoVoice *v, const float *P, float *buf, int len,
    *  sample is used. Depth 0 snaps to 0 and stays there. */
   float pitchEnvCoef;
   {
-    float decayT = (float)juno_expmap(P[JUNO_PITCH_ENV_DECAY],
-                                        JUNO_PITCH_ENV_DECAY_LO,
-                                        JUNO_PITCH_ENV_DECAY_HI);
-    pitchEnvCoef = 1.0f - fm_expf(-1.0f / (sr * decayT));
+    if (!v->ctlReady || P[JUNO_PITCH_ENV_DECAY] != v->cPitchDecay) {
+      float decayT = (float)juno_hot_expmap(P[JUNO_PITCH_ENV_DECAY],
+                                          JUNO_PITCH_ENV_DECAY_LO,
+                                          JUNO_PITCH_ENV_DECAY_HI);
+      v->cPitchDecay = P[JUNO_PITCH_ENV_DECAY];
+      v->cPitchCoef = 1.0f - juno_dco_expf(-1.0f / (sr * decayT));
+    }
+    pitchEnvCoef = v->cPitchCoef;
     if (v->pitchEnvTrig) {
       v->pitchEnv = (float)P[JUNO_PITCH_ENV] * (float)JUNO_PITCH_ENV_SEMITONES;
       v->pitchEnvTrig = 0;
@@ -221,7 +361,12 @@ void juno_voice_render(JunoVoice *v, const float *P, float *buf, int len,
     float lfoDepthPitch = juno_clampf(P[JUNO_LFO_TO_PITCH] + mw * P[JUNO_MW_PITCH] * 0.7f, 0.0f, 1.0f);
     float lfoDepthVcf = juno_clampf(P[JUNO_LFO_TO_VCF], 0.0f, 1.0f);
     float mwOct  = mw * P[JUNO_MW_VCF] * 4.0f;
-    float baseHz = juno_expmap(P[JUNO_CUTOFF], 20.0f, 16000.0f) * (float)(1.0f / CASCADE_CORNER);
+    float baseHz;
+    if (!v->ctlReady || P[JUNO_CUTOFF] != v->cCutoff) {
+      v->cCutoff = P[JUNO_CUTOFF];
+      v->cBaseHz = juno_hot_expmap(P[JUNO_CUTOFF], 20.0f, 16000.0f) * (float)(1.0f / CASCADE_CORNER);
+    }
+    baseHz = v->cBaseHz;
     float keyOct = P[JUNO_VCF_KEY] * (float)(v->pitch - 60.0f) / 12.0f;
     float envOct = P[JUNO_VCF_ENV] * 7.0f;
     /*  VELOCITY -> CUTOFF, and the sign is the whole design: ZERO at full
@@ -248,12 +393,12 @@ void juno_voice_render(JunoVoice *v, const float *P, float *buf, int len,
      *  and key are already per-block quantities here, and the coefficient is
      *  smoothed once per block by the pole below. Nothing stair-steps.       */
     float velOct = P[JUNO_VEL_TO_CUTOFF] * (v->vel - 1.0f) * 5.0f;
-    float cutHz  = baseHz * (float)fm_powf(2.0f, (float)(envOct * (float)env->level + keyOct + mwOct
+    float cutHz  = baseHz * (float)juno_dco_exp2f((float)(envOct * (float)env->level + keyOct + mwOct
                                                   + velOct
                                                   + lfoNow * lfoDepthVcf * 3.0f));
     float fcHi   = (float)(sr * JUNO_OS * 0.45f);
     float fc     = juno_clampf(cutHz, 10.0f, fcHi);
-    float gTarget = 1.0f - fm_expf(-JUNO_TAU * (float)fc / (sr * JUNO_OS));
+    float gTarget = 1.0f - juno_dco_expf(-JUNO_TAU * (float)fc / (sr * JUNO_OS));
     /* one-pole smoothing of the coefficient, once per block, as in the reference */
     v->g += (juno_s)((gTarget - (float)v->g) * 0.6f);
 
@@ -275,8 +420,13 @@ void juno_voice_render(JunoVoice *v, const float *P, float *buf, int len,
       float pwmDepth = juno_clampf(P[JUNO_PWM] + mw * P[JUNO_MW_PWM], 0.0f, 1.0f);
       v->dcoSource.dco.pwBase = juno_clampf(P[JUNO_PW], 0.05f, 0.95f);
 
-      float hpfHz    = juno_expmap(P[JUNO_HPF], 8.0f, 900.0f);
-      juno_s hpfCoef = (juno_s)(1.0f - fm_expf(-JUNO_TAU * (float)hpfHz / sr));
+      juno_s hpfCoef;
+      if (!v->ctlReady || P[JUNO_HPF] != v->cHpf) {
+        float hpfHz = juno_hot_expmap(P[JUNO_HPF], 8.0f, 900.0f);
+        v->cHpf = P[JUNO_HPF];
+        v->cHpfCoef = 1.0f - juno_dco_expf(-JUNO_TAU * (float)hpfHz / sr);
+      }
+      hpfCoef = (juno_s)v->cHpfCoef;
       float velGain  = 1.0f - velAmount + velAmount * v->vel;
       /*  Ladder input drive. FILTER_DRIVE_AT_1 is the value this was hardcoded to
        *  before the drive control existed, and drive 0 maps to exactly it, so a
@@ -293,64 +443,26 @@ void juno_voice_render(JunoVoice *v, const float *P, float *buf, int len,
        *  landing in the first third, once tanh's knee is crossed.              */
       const float drive = JUNO_FILTER_DRIVE_AT_1
                         + P[JUNO_DRIVE] * P[JUNO_DRIVE] * JUNO_DRIVE_RANGE;
-      const float invLen = 1.0f / (float)len;
-      juno_s *y = v->y;
-      juno_s hpState = v->hpState;
-      const juno_s g = v->g;
-      const juno_s k = v->k;
-
-      for (i = 0; i < len; i++) {
-        float envv = juno_env_tick(env);
-
-        /* LFO interpolated across the block so vibrato does not stair-step */
-        float lfo = lfoPrev + (lfoNow - lfoPrev) * ((float)i * invLen);
-
-        /*  pitch: glide + bend + LFO + pitch envelope -> ONE `semi` value.
-         *  The source turns semitones into its own rate. A sampler reads the
-         *  same `semi`, so it inherits the sweep along with glide and vibrato. */
-        JunoSourceCtl src;
-        v->pitch += (v->targetPitch - v->pitch) * v->glideCoef;
-        src.semi     = (float)(v->pitch + (float)bend
-                             + (float)(lfo * lfoDepthPitch * 7.0f)
-                             + v->pitchEnv);
-        v->pitchEnv += (0.0f - v->pitchEnv) * pitchEnvCoef;
-        src.lfo      = lfo;
-        src.pwmDepth = pwmDepth;
-
-        /* --- the source for this sample (M1: the DCO) --- */
-        float x;
-        juno_src_render(v->source, &x, 1, &src);
-        x *= 0.35f;                       /* voice gain staging */
-
-        /* 6 dB/oct high-pass (the 106's HPF slider) */
-        hpState += hpfCoef * ((juno_s)x - hpState);
-        x -= (float)hpState;
-
-        /* 4-pole low-pass, nonlinear feedback, oversampled */
-        float acc = 0.0f;
-        {
-          int os;
-          for (os = 0; os < JUNO_OS; os++) {
-            float u = juno_fast_tanh(x * drive - (float)(k * y[3]));
-            y[0] += g * ((juno_s)u - y[0]); u = (float)y[0];
-            y[1] += g * ((juno_s)u - y[1]); u = (float)y[1];
-            y[2] += g * ((juno_s)u - y[2]); u = (float)y[2];
-            y[3] += g * ((juno_s)u - y[3]); u = (float)y[3];
-            acc += u;
-          }
-          acc /= (float)JUNO_OS;
-        }
-
-        /* mod wheel -> VCA tremolo */
-        float mwGain = 1.0f - mw * P[JUNO_MW_VCA] * 0.5f * (0.5f + 0.5f * lfo);
-        float sample = acc * envv * velGain * mwGain * 0.55f * v->gainTrim;
-        if (v->fadeLeft) sample = replacement_sample(v, sample);
-        buf[i] += sample;
-        v->out = sample;
-      }
-      v->hpState = hpState;
+#ifdef JULIE46_DEVICE
+      /* Held notes with no glide, vibrato or pitch envelope keep one dt for
+       * the whole control block. The DCO sample is then bit-identical to the
+       * per-sample exp2, and eight voices stop paying that exp2 16 times. */
+      if ((v->glideCoef >= 1.0f) && (v->pitch == v->targetPitch)
+          && (lfoDepthPitch == 0.0f) && (v->pitchEnv == 0.0f)) {
+        JunoDcoSource *dcoSrc = (JunoDcoSource *)v->source->state;
+        float semi = (float)(v->pitch + (float)bend);
+        juno_s hz = JUNO_SC(440.0f) * juno_dco_exp2f((semi - 69.0f) / 12.0f);
+        float heldDt = juno_clampf((float)(hz / (juno_s)dcoSrc->sr), 1e-7f, 0.49f);
+        voice_run_held(v, buf, len, lfoPrev, lfoNow, pwmDepth, heldDt,
+                       (float)hpfCoef, velGain, drive, mw * P[JUNO_MW_VCA]);
+      } else
+#endif
+      voice_run(v, P, buf, len, lfoPrev, lfoNow, bend, mw,
+                lfoDepthPitch, pwmDepth, pitchEnvCoef,
+                (float)hpfCoef, velGain, drive);
     }
   }
 
-  if (juno_env_is_idle(env)) { v->active = 0; v->note = -1; }
+  v->ctlReady = 1;
+  if (env->stage == JUNO_ENV_IDLE) { v->active = 0; v->note = -1; }
 }

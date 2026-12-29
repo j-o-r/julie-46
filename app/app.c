@@ -1,5 +1,6 @@
 /* Two DCO tracks. The sample loop is the o2 units. */
 #include "audio_output.h"
+#include "ble.h"
 #include "edit.h"
 #include "instrument.h"
 #include "juno_abi.h"
@@ -9,6 +10,16 @@
 #include "strip.h"
 #include "mixer.h"   /* MIX_WOW_HZ / MIX_FLUTTER_HZ: the servo rates */
 #include "plat.h"
+#include "probe.h"
+#include "probe.c"
+#if FM1B_BLE
+#include "btdev.h"    /* the scan's list and its events (lib/btdev, with APP_BTDEV) */
+#endif
+/*  The BLE page's words and its on/off setting. Included here, not an o2 unit:
+ *  its platform calls need the unity build's flags (FM1B_BLE, FM1B_BLE_CENTRAL),
+ *  which the host simulator's o2 units do not get. The host tests compile it on
+ *  its own (justfile app list), where those flags are 0: the no-radio path. */
+#include "ble.c"
 
 #define MASTER_MAGIC 0x4A34364Du /* the stored master bus */
 
@@ -276,6 +287,7 @@ static void master_save(void)
 {
     master_rec rec;
     int i;
+    uint32_t t0 = plat_ticks24();
     if (!ready)
         return;
     rec.magic = MASTER_MAGIC;
@@ -295,6 +307,7 @@ static void master_save(void)
         master_dirty = 0;
         slots_note();
     }
+    probe_save((plat_ticks24() - t0) / PLAT_TICKS_PER_US);
 }
 
 static void master_touch(void)
@@ -327,6 +340,8 @@ void app_init(void)
     for (focus = 0; focus < APP_SYNTH_TRACKS; focus++)
         slot_saved[focus] = -1;
     focus = 0;
+    ble_page_init();
+    probe_boot();
     if (ready) {
         patches_init("");
         master_load();
@@ -347,9 +362,9 @@ void app_panic(void)
         instrument_panic();
 }
 
-static void midi_in(void)
+static uint32_t midi_in(void)
 {
-    uint32_t pkt;
+    uint32_t pkt, n = 0;
     while (plat_midi_in(&pkt, 0)) {
         unsigned char msg[3];
         uint32_t st = (pkt >> 8) & 0xFFu;
@@ -360,20 +375,25 @@ static void midi_in(void)
         msg[2] = (unsigned char)((pkt >> 24) & 0x7Fu);
         if (ready)
             midi_router_message(msg);
+        n++;
     }
+    return n;
 }
 
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
 {
-    midi_in();
+    uint32_t t0 = plat_ticks24(), msgs;
+    msgs = midi_in();
     if (!ready || !lr) {
         uint32_t i;
         for (i = 0; i < n * 2u; i++)
             lr[i] = 0;
+        probe_render(msgs, (plat_ticks24() - t0) / PLAT_TICKS_PER_US);
         return;
     }
     audio_output_set_gain(0.25f * (float)master_q12 * (1.0f / 4096.0f));
     instrument_render(lr, (int)n);
+    probe_render(msgs, (plat_ticks24() - t0) / PLAT_TICKS_PER_US);
 }
 
 /* Key 0 is F3. OCT- / OCT+ shift that by octaves, and stop at two either way. */
@@ -395,7 +415,7 @@ static void note_off_held(uint32_t k)
         return;
     if (ready)
         instrument_note(focus, note, 0);
-    plat_midi_send(0x08u | status << 8 | (uint32_t)note << 16, TO_USB);
+    plat_midi_send(0x08u | status << 8 | (uint32_t)note << 16, TO_USB | TO_BLE);
     held_note[k] = -1;
 }
 
@@ -418,7 +438,7 @@ static void keys_play(uint32_t keys)
             held_note[k] = (int8_t)note;
             if (ready)
                 instrument_note(focus, note, (int)v);
-            plat_midi_send(0x09u | 0x90u << 8 | (uint32_t)note << 16 | v << 24, TO_USB);
+            plat_midi_send(0x09u | 0x90u << 8 | (uint32_t)note << 16 | v << 24, TO_USB | TO_BLE);
         } else if (!(keys & bit) && (keys_held & bit))
             note_off_held(k);
     }
@@ -674,6 +694,7 @@ static void save_commit(void)
 
 static void input(void)
 {
+    uint32_t t_in = plat_ticks24();
     uint32_t btn = plat_buttons();
     int32_t e;
     char t[8];
@@ -871,8 +892,8 @@ static void input(void)
                 edit_nudge(focus, page, slot, (int)turn);
                 patch_touch(focus);
             }
-            if (global)
-                master_touch();
+            if (global && !edit_bus_is_ble(page))
+                master_touch();       /* (the BLE page keeps its own setting, in OBJ_BLESET) */
             redraw = 1;
         }
     } else {
@@ -890,6 +911,7 @@ static void input(void)
                   (global ? (1u << B_GLO) : 0u) | (octave > 0 ? (1u << B_OCTUP) : 0u) |
                   (octave < 0 ? (1u << B_OCTDN) : 0u),
               keys_held);
+    probe_input((plat_ticks24() - t_in) / PLAT_TICKS_PER_US);
 }
 
 void app_input_only(void) { input(); }
@@ -1315,7 +1337,9 @@ static void draw_body(void)
 
 static void draw(void)
 {
+    uint32_t t0 = plat_ticks24();
     paint(draw_body);
+    probe_redraw((plat_ticks24() - t0) / PLAT_TICKS_PER_US);
 }
 
 #ifdef PLAT_HOST
@@ -1379,9 +1403,44 @@ void app_ui_init(void)
     redraw = 1;
 }
 
+/*  Bluetooth every frame: with the BLE page up and nothing connected, the
+ *  scan runs (lib/btdev); what happened to a link is said once, on the
+ *  message line, as the platform's own screens say it. */
+static void ble_frames(void)
+{
+#if FM1B_BLE
+    int ev;
+    char code[8];
+    btdev_page(global && edit_bus_is_ble(page) && !saving && !picking && !app_ble_off());
+    while ((ev = btdev_event()) != BTDEV_NONE)
+        app_say("BLE", btdev_word(ev));
+    /*  A pairing that waits for the code the other device's user types: the
+     *  six digits on the message line, said once (the screen reader reads it
+     *  out), while plat_ble_passkey keeps giving that code. */
+    {
+        static char said[8];
+        if (!ble_page_passkey(code, (int)sizeof code))
+            said[0] = 0;               /* (it ended: the same code said again next time) */
+        else if (!same_text(said, code)) {
+            bytes_copy(said, code, (unsigned)sizeof said);
+            app_say("BLE CODE", code);
+        }
+    }
+#endif
+}
+
+int app_sysex(const uint8_t *p, uint32_t n)
+{
+    return probe_sysex(p, n);
+}
+
 void app_frame(void)
 {
+    uint32_t t0 = plat_ticks24();
     input();
+    ble_frames();
+    if (ble_page_changed())
+        redraw = 1;
     if (msg_until && plat_ms() >= msg_until) {
         msg_until = 0;
         redraw = 1;
@@ -1394,4 +1453,5 @@ void app_frame(void)
         redraw = 0;
         draw();
     }
+    probe_frame((plat_ticks24() - t0) / PLAT_TICKS_PER_US);
 }

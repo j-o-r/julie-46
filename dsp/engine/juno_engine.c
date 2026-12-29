@@ -13,6 +13,9 @@
 #include <string.h>
 #include "juno.h"
 #include "juno_params.h"
+#ifdef JULIE46_DEVICE
+#include "plat.h"
+#endif
 
 /* how far apart stacked voices sit; the scale grows with the count so a 2-voice
    stack and a 6-voice stack both fill the same musical width */
@@ -371,10 +374,17 @@ int juno_engine_render(JunoEngine *e, float *mono, int n) {
     for (v = 0; v < JUNO_MAX_VOICES; v++) {
       /* A fading sample is audible but does not occupy a key slot. */
       if (e->voices[v].active || e->voices[v].fadeLeft) {
+#ifdef JULIE46_DEVICE
+        PLAT_FAR(juno_voice_render)(&e->voices[v], e->params, mono + off, len,
+                          e->lfoPrev, e->lfo, e->bend, e->modWheel,
+                          e->params[JUNO_VEL_AMOUNT],
+                          e->params[JUNO_VEL_TO_ENV]);
+#else
         juno_voice_render(&e->voices[v], e->params, mono + off, len,
                           e->lfoPrev, e->lfo, e->bend, e->modWheel,
                           e->params[JUNO_VEL_AMOUNT],
                           e->params[JUNO_VEL_TO_ENV]);
+#endif
       }
     }
   }

@@ -11,7 +11,7 @@ export CC := env('CC', 'cc')
 export CFLAGS := env('CFLAGS', '-O2 -std=c11 -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion -ffp-contract=off -I' + base + '/include -Iapp -Iapp/synth -Iapp/board -Idsp/engine')
 
 dsp := "dsp/engine/*.c"
-app := "app/audio_output.c app/instrument.c app/selftest.c app/midi_router.c app/edit.c app/screen.c app/patch.c app/synth/strip.c app/board/host.c"
+app := "app/audio_output.c app/instrument.c app/selftest.c app/midi_router.c app/edit.c app/ble.c app/probe.c app/screen.c app/patch.c app/synth/strip.c app/board/host.c"
 
 default: check
 
@@ -57,9 +57,26 @@ host:
     {{CC}} {{CFLAGS}} src/host/main.c {{app}} {{dsp}} -o build/julie-46 -lm
     ./build/julie-46 out/demo.wav
 
-# The browser preview served the general engine. This firmware does not.
-web:
+# The browser preview: the two-track engine, built with zig and served on
+# http://localhost:8767. Needs zig (no Emscripten); fm1-base is read, not changed.
+# One run also builds the FM-1 package from the same sources and puts fm1-base's
+# installer beside the page, so the preview you hear and the image you can write
+# cannot drift: both carry the same build id. The page's "Install on an FM-1"
+# panel is that installer (USB-MIDI, Chrome or Edge), in a frame.
+# `just web serve` serves the last build. `just install` is the same thing: the
+# preview is where an install starts (its panel), so it opens the same page.
+web mode="build":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "{{ mode }}" != "serve" ]; then
+        python3 web/build.py {{ base }}
+    fi
     python3 web/serve.py
+
+# Install on an FM-1: the same build, the same page, the same server as `just web`
+# (the preview's "Install on an FM-1" panel). Nothing here writes by itself: the
+# page asks for MIDI, finds the unit on the cable, and writes when you press Install.
+install: web
 
 # FM-1 package. Needs the toolchain from ../fm1-base/tools/setup_toolchain.sh.
 firmware:

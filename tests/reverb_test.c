@@ -229,7 +229,7 @@ static void controls(void) {
   const char *labels[] = {"1.10 s", "50", "100 Hz", "75"};
   const char *lo[] = {"0.30 s", "0", "20 Hz", "0"};
   const char *hi[] = {"4.00 s", "100", "500 Hz", "100"};
-  CHECK(edit_bus_pages() == 4 && !strcmp(edit_bus_group(3), "REVERB"));
+  CHECK(edit_bus_pages() == 5 && !strcmp(edit_bus_group(3), "REVERB") && !strcmp(edit_bus_group(4), "BLE"));
   float saved[4];
   for (int i = 0; i < 4; ++i) {
     int src, id;

@@ -68,8 +68,14 @@ void juno_delay_reset(JunoDelay *d) {
   d->mix = JUNO_SC(0.0f); d->timeOffset = 0.0f;
 }
 
+#ifdef JULIE46_DEVICE
+#define DL_INLINE __attribute__((always_inline)) static inline
+#else
+#define DL_INLINE static inline
+#endif
+
 /*  `w` is passed in, never read from the struct: see juno_fx.h. */
-static juno_s delay_read(const float *buf, int size, juno_s delaySamples, int w) {
+DL_INLINE juno_s delay_read(const float *buf, int size, juno_s delaySamples, int w) {
   juno_s pos = (juno_s)w - delaySamples;
   int i0;
   juno_s f, a, b;
@@ -81,15 +87,19 @@ static juno_s delay_read(const float *buf, int size, juno_s delaySamples, int w)
   return a + f * (b - a);
 }
 
-static juno_s clamp_s(juno_s x, juno_s a, juno_s b) {
+DL_INLINE juno_s clamp_s(juno_s x, juno_s a, juno_s b) {
   return x < a ? a : (x > b ? b : x);
 }
 
-void juno_delay_process(JunoDelay *d, const float *in, float *out, int n) {
+/*  The delay sample loop runs from RAM on the device. From flash it missed
+ *  the 2.90 ms block once eight voices and the repeats were sounding. */
+#ifdef JULIE46_DEVICE
+__attribute__((section(".app_ram")))
+#endif
+static void delay_run(JunoDelay *d, const float *in, float *out, int n,
+                      juno_s glide, juno_s mixRate) {
   const float sr   = d->sr;
   const juno_s srS = (juno_s)sr;
-  const juno_s glide = (juno_s)(1.0f - fm_expf(-1.0f / (0.04f * sr)));   /* ~40 ms time glide  */
-  const juno_s mixRate = (juno_s)(1.0f - fm_expf(-1.0f / (0.02f * sr))); /* 20 ms mix fade     */
   const juno_s size = (juno_s)d->size;
   const juno_s fb = d->fb, dc = d->dampCoef;
   /* Smooth the remaining distance, not the absolute time. At 500 ms
@@ -125,8 +135,19 @@ void juno_delay_process(JunoDelay *d, const float *in, float *out, int n) {
 
   d->w = w;
   /* Sub-nanosecond offsets are below float resolution even at 20 ms. */
-  d->timeOffset = JUNO_FABS(remaining) < 1e-10f ? 0.0f : remaining;
+  d->timeOffset = (remaining < 0.0f ? -remaining : remaining) < 1e-10f ? 0.0f : remaining;
   d->mix = mix; d->lp = lp;
+}
+
+void juno_delay_process(JunoDelay *d, const float *in, float *out, int n) {
+  const float sr   = d->sr;
+  const juno_s glide = (juno_s)(1.0f - fm_expf(-1.0f / (0.04f * sr)));   /* ~40 ms time glide  */
+  const juno_s mixRate = (juno_s)(1.0f - fm_expf(-1.0f / (0.02f * sr))); /* 20 ms mix fade     */
+#ifdef JULIE46_DEVICE
+  PLAT_FAR(delay_run)(d, in, out, n, glide, mixRate);
+#else
+  delay_run(d, in, out, n, glide, mixRate);
+#endif
 }
 
 /* --- reverb --------------------------------------------------------------- */
@@ -186,11 +207,17 @@ static void reverb_mod_init(JunoReverb *r) {
 }
 
 int juno_reverb_init(JunoReverb *r, float sr) {
-  const float scale = sr / 48000.0f;
+#ifdef JULIE46_DEVICE
+  /* Half-rate tank: eight voices plus the room sat on the 2.90 ms block. */
+  const float tankSr = sr * 0.5f;
+#else
+  const float tankSr = sr;
+#endif
+  const float scale = tankSr / 48000.0f;
   int i;
 
   memset(r, 0, sizeof(*r));
-  r->sr = sr;
+  r->sr = tankSr;
   r->n = JUNO_RV_LINES;
   reverb_mod_init(r);
   for (i = 0; i < r->n; i++) {
@@ -215,8 +242,10 @@ int juno_reverb_init(JunoReverb *r, float sr) {
     }
   }
 
-  r->preTapL = (int)juno_lroundf(sr * 0.005f);
-  r->preTapR = (int)juno_lroundf(sr * 0.007f);
+  /* Predelay is consumed inside reverb_run, which on the device ticks at
+   * tankSr. Using the audio rate here would double the 5 ms / 7 ms taps. */
+  r->preTapL = (int)juno_lroundf(tankSr * 0.005f);
+  r->preTapR = (int)juno_lroundf(tankSr * 0.007f);
   if (r->preTapL < 1) r->preTapL = 1;
   if (r->preTapR < 1) r->preTapR = 1;
   r->preLenL = r->preTapL + 4;
@@ -224,6 +253,21 @@ int juno_reverb_init(JunoReverb *r, float sr) {
   r->preL = (float *)calloc((size_t)r->preLenL, sizeof(float));
   r->preR = (float *)calloc((size_t)r->preLenR, sizeof(float));
   if (!r->preL || !r->preR) { juno_reverb_free(r); return JUNO_ERR; }
+
+#ifdef JULIE46_DEVICE
+  r->halfCap = 128;
+  r->halfInL = (float *)calloc((size_t)r->halfCap, sizeof(float));
+  r->halfInR = (float *)calloc((size_t)r->halfCap, sizeof(float));
+  r->halfOutL = (float *)calloc((size_t)r->halfCap, sizeof(float));
+  r->halfOutR = (float *)calloc((size_t)r->halfCap, sizeof(float));
+  r->halfSendL = (float *)calloc((size_t)r->halfCap, sizeof(float));
+  r->halfSendR = (float *)calloc((size_t)r->halfCap, sizeof(float));
+  if (!r->halfInL || !r->halfInR || !r->halfOutL || !r->halfOutR
+      || !r->halfSendL || !r->halfSendR) {
+    juno_reverb_free(r);
+    return JUNO_ERR;
+  }
+#endif
 
   juno_reverb_set_decay(r, 0.5f);
   juno_reverb_set_tone(r, 0.5f, 0.5f);
@@ -242,12 +286,24 @@ void juno_reverb_free(JunoReverb *r) {
   }
   free(r->preL); r->preL = NULL;
   free(r->preR); r->preR = NULL;
+  free(r->halfInL); r->halfInL = NULL;
+  free(r->halfInR); r->halfInR = NULL;
+  free(r->halfOutL); r->halfOutL = NULL;
+  free(r->halfOutR); r->halfOutR = NULL;
+  free(r->halfSendL); r->halfSendL = NULL;
+  free(r->halfSendR); r->halfSendR = NULL;
+  r->halfCap = 0;
   r->primed = 0;
 }
 
 void juno_reverb_set_tone(JunoReverb *r, float damp, float lowCut) {
   /* 7200 -> 1800 -> 450 Hz. Midpoint reproduces the original filters. */
-  float hz = juno_expmap(damp, 7200.0f, 450.0f);
+  float hz;
+  if (r->toneSet && r->dampIn == damp && r->cutIn == lowCut) return;
+  r->dampIn = damp;
+  r->cutIn = lowCut;
+  r->toneSet = 1;
+  hz = juno_expmap(damp, 7200.0f, 450.0f);
   r->dampCoef = 1.0f - fm_expf(-JUNO_TAU * hz / r->sr);
   r->hpCoef = 1.0f - fm_expf(-JUNO_TAU * juno_reverb_low_cut_hz(lowCut) / r->sr);
 }
@@ -259,7 +315,9 @@ void juno_reverb_set_return(JunoReverb *r, float gain) {
 float juno_reverb_set_decay(JunoReverb *r, float d) {
   float t60, shortest = 1e30f;
   int i;
-  r->decay = clampd(d, 0.0f, 1.0f);
+  float next = clampd(d, 0.0f, 1.0f);
+  if (r->primed && r->decay == next) return r->t60;
+  r->decay = next;
   t60 = juno_reverb_seconds(r->decay);
   r->t60 = t60;
   /* Reference the shortest allocated line (including tap headroom).
@@ -358,14 +416,14 @@ static void reverb_run(JunoReverb *r, const float *inL, const float *inR,
   for (i = 0; i < n; i++) {
     juno_s dl, dr, xl, xr, y[JUNO_RV_LINES], tL, tR;
 
-    fb = room_step(fb, r->fb, rate);
+    if (fb != r->fb) fb = room_step(fb, r->fb, rate);
     /* Reduce only new input as feedback builds past roughly 2 s. Use
      * the ramped gain so edits don't step or attenuate existing tails. */
     float injK = 0.53f;
     if (fb > 0.90f) injK -= 2.5f * (fb - 0.90f);
-    dampc = room_step(dampc, r->dampCoef, rate);
-    hpCoef = room_step(hpCoef, r->hpCoef, rate);
-    wet = room_step(wet, r->returnGain, rate);
+    if (dampc != r->dampCoef) dampc = room_step(dampc, r->dampCoef, rate);
+    if (hpCoef != r->hpCoef) hpCoef = room_step(hpCoef, r->hpCoef, rate);
+    if (wet != r->returnGain) wet = room_step(wet, r->returnGain, rate);
 
     /* Pre-delay only on the sends. */
     r->preL[preWL] = sendL[i];
@@ -439,6 +497,29 @@ void juno_reverb_process(JunoReverb *r, const float *inL, const float *inR,
                          const float *sendL, const float *sendR) {
   float rate = 1.0f - fm_expf(-1.0f / (0.020f * r->sr));
 #ifdef JULIE46_DEVICE
+  /* 128 audio frames become 64 tank samples. The tank is the remaining
+   * cost that put eight voices plus the room over the 2.90 ms block. */
+  if (r->halfInL && n >= 2 && (n % 2) == 0 && (n / 2) <= r->halfCap) {
+    int i, h = n / 2;
+    const float *sL = sendL ? sendL : inL;
+    const float *sR = sendR ? sendR : inR;
+    for (i = 0; i < h; i++) {
+      r->halfInL[i] = 0.5f * (inL[2 * i] + inL[2 * i + 1]);
+      r->halfInR[i] = 0.5f * (inR[2 * i] + inR[2 * i + 1]);
+      r->halfSendL[i] = 0.5f * (sL[2 * i] + sL[2 * i + 1]);
+      r->halfSendR[i] = 0.5f * (sR[2 * i] + sR[2 * i + 1]);
+    }
+    PLAT_FAR(reverb_run)(r, r->halfInL, r->halfInR, r->halfOutL, r->halfOutR, h,
+                         rate, r->halfSendL, r->halfSendR);
+    for (i = 0; i < h; i++) {
+      float l = r->halfOutL[i], rr = r->halfOutR[i];
+      outL[2 * i] = l;
+      outR[2 * i] = rr;
+      outL[2 * i + 1] = l;
+      outR[2 * i + 1] = rr;
+    }
+    return;
+  }
   PLAT_FAR(reverb_run)(r, inL, inR, outL, outR, n, rate, sendL, sendR);
 #else
   reverb_run(r, inL, inR, outL, outR, n, rate, sendL, sendR);

@@ -24,7 +24,11 @@ extern "C" {
 
 #define JUNO_TAU   6.283185307179586476925286766559f
 #define JUNO_CTRL  16          /* control-rate block, samples (reference CTRL) */
+#ifdef JULIE46_DEVICE
+#define JUNO_OS    1           /* 2x oversampling missed 2.90 ms with chorus and the room */
+#else
 #define JUNO_OS    2           /* filter oversampling factor */
+#endif
 #define JUNO_MAX_VOICES 6
 /*  Notes sounding at once. The engine has six voice slots, and a unison stack
  *  may use them, but a fifth key steals. More than four notes at once is where
@@ -118,7 +122,7 @@ int juno_param_is_structural(int id);
 /*  Small shared helpers (reference: clamp / expMap / fastTanh / polyBlep)    */
 /* ------------------------------------------------------------------------- */
 
-static inline float juno_clampf(float x, float a, float b) {
+static inline __attribute__((always_inline)) float juno_clampf(float x, float a, float b) {
   return x < a ? a : (x > b ? b : x);
 }
 
@@ -129,7 +133,7 @@ static inline float juno_expmap(float x, float lo, float hi) {
 }
 
 /* Rational tanh approximation, <0.1% error to |x|<2. Reference fastTanh(). */
-static inline float juno_fast_tanh(float x) {
+static inline __attribute__((always_inline)) float juno_fast_tanh(float x) {
   if (x < -3.0f) return -1.0f;
   if (x >  3.0f) return  1.0f;
   float x2 = x * x;
@@ -137,7 +141,7 @@ static inline float juno_fast_tanh(float x) {
 }
 
 /* polyBLEP residual for band-limited saw/square. Reference polyBlep(). */
-static inline float juno_polyblep(float t, float dt) {
+static inline __attribute__((always_inline)) float juno_polyblep(float t, float dt) {
   if (dt <= 0.0f || dt >= 0.5f) return 0.0f;
   if (t < dt) { float a = t / dt; return a + a - a * a - 1.0f; }
   if (t > 1.0f - dt) { float b = (t - 1.0f) / dt; return b * b + b + b + 1.0f; }
@@ -151,7 +155,7 @@ static inline void juno_rng_init(JunoRng *r, int32_t seed) {
   r->s = seed ? seed : (int32_t)0x2545f491u;
 }
 
-static inline float juno_rng_next(JunoRng *r) {
+static inline __attribute__((always_inline)) float juno_rng_next(JunoRng *r) {
   int32_t x = r->s;
   x ^= (int32_t)((uint32_t)x << 13);
   x ^= (int32_t)((uint32_t)x >> 17);
@@ -188,7 +192,7 @@ static inline void juno_env_gate_off(JunoEnv *e) {
   }
 }
 static inline int  juno_env_is_idle(const JunoEnv *e) { return e->stage == JUNO_ENV_IDLE; }
-float juno_env_tick(JunoEnv *e);
+/* Body is static inline in juno_hot.h so the RAM voice loop can inline it. */
 
 /* ------------------------------------------------------------------------- */
 /*  DCO — saw + pulse(PWM) + sub-octave + sine + noise                        */
@@ -207,8 +211,8 @@ typedef struct {
 
 void juno_dco_init(JunoDco *d, int voiceIndex);
 void juno_dco_spread(JunoDco *d, int voiceIndex);
-/* One sample. `dt` is phase-per-sample, `lfo` modulates pulse width. */
-float juno_dco_next(JunoDco *d, float dt, float lfo, float pwmDepth);
+/* One sample. `dt` is phase-per-sample, `lfo` modulates pulse width.
+ * Body is static inline in juno_hot.h. */
 
 /*  The DCO's state as seen through the seam. Defined here rather than in
  *  juno_source.h because the voice embeds one by value, and a voice that had
@@ -267,6 +271,12 @@ struct JunoVoice {
 
   /* per-voice parameter snapshot, refreshed once per block */
   float sawLvl, pulseLvl, subLvl, sineLvl, noiseLvl;
+
+  /* Last control-rate inputs. Unchanged knobs skip the exp/pow setup. */
+  int    ctlReady;
+  float  cAttack, cDecay, cSustain, cRelease, cVel, cVelToEnv;
+  float  cGlide, cPitchDecay, cPitchCoef;
+  float  cCutoff, cBaseHz, cHpf, cHpfCoef;
 };
 
 void juno_voice_init(JunoVoice *v, float sr, int index);
@@ -304,6 +314,8 @@ typedef struct {
   juno_s lpCoef;
   juno_s baseA, baseB;
   int    primed;          /* buffers allocated and cleared */
+  float *halfMono, *halfL, *halfR;
+  int    halfCap;
 } JunoChorus;
 
 int  juno_chorus_init(JunoChorus *c, float sr);
@@ -422,6 +434,8 @@ int  juno_engine_render_stereo(JunoEngine *e, float *outL, float *outR, int n);
 
 /* 1 when the chorus mode is off, 2 otherwise. The strip's track count. */
 int  juno_engine_width(const JunoEngine *e);
+
+#include "juno_hot.h"
 
 #ifdef __cplusplus
 }
